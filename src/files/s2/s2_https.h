@@ -22,6 +22,7 @@ typedef struct {
     S2_HTTPS_ERROR error;
     S2_SESSION_RESULT sessionResult;
     unsigned httpStatus;
+    uint32_t startedAt;
     S2_TLS *tls;
     S2_SESSION *session;
     S2_TRANSPORT_PLATFORM backend;
@@ -44,10 +45,15 @@ typedef struct {
  * One Begin handles one initiate/confirm request, not the full two-step flow. */
 bool S2_HTTPS_Begin(S2_HTTPS *http,S2_TLS *tls,uint16_t boundPort,
     S2_SESSION *session,uint32_t nowMs);
+/* Generic bounded exchange for pairing/API negotiation. Raw response remains
+ * available until Stop. Does not drive a session engine or follow redirects. */
+bool S2_HTTPS_BeginRequest(S2_HTTPS *,S2_TLS *,uint16_t,const S2_SESSION_REQUEST *,uint32_t);
 void S2_HTTPS_Tasks(S2_HTTPS *http,uint32_t nowMs);
 /* Abort active exchange before network-manager teardown. Completed engine
  * details survive Stop so the owner can export them using their original TTL. */
 void S2_HTTPS_Stop(S2_HTTPS *http);
+/* Clear a finished exchange, retaining only a reusable verified TLS channel. */
+bool S2_HTTPS_Release(S2_HTTPS *);
 #ifdef __cplusplus
 }
 #endif

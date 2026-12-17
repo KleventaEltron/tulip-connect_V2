@@ -27,6 +27,24 @@ bool regulateOnTempSensorInBufferHeating = false;
 static bool tenSecondCheckDone = false;
 
 
+bool HEATING_MODE_GetBufferBand(int16_t *minimumDeciC,int16_t *maximumDeciC) {
+    int32_t setpoint,lower,upper;
+    uint16_t differential;
+    if(!minimumDeciC || !maximumDeciC)return false;
+    *minimumDeciC=0;*maximumDeciC=0;
+    if(getActiveStateValue()!=HEATING || !regulateOnTempSensorInBufferHeating)return false;
+    /* Same sources as setTemperatureOperatingCycleHeating(). Do not call
+     * determineCorrectHeatingSetpoint(): it also writes pump settings. */
+    setpoint=heating_mode_data.heatingCurveSet?
+        (int32_t)getHeatpumpHeatingSetpoint()*10:getHeatingSetpoint();
+    differential=getDataFromMemoryCallable(ADDRESS_AIR_CONDITIONER_RETURN_DIFFERENCE,MASTER_HEATPUMP_IN_CASCADE);
+    if(setpoint<=0 || setpoint>940 || !differential || differential==UINT16_MAX)return false;
+    lower=setpoint-(int32_t)differential*10;
+    upper=setpoint+10; /* Existing buffer stop condition includes +1 C. */
+    if(lower<0 || lower>=upper)return false;
+    *minimumDeciC=(int16_t)lower;*maximumDeciC=(int16_t)upper;return true;
+}
+
 bool getHeatingElementBoolFromHeatingMode() {
     return heating_mode_data.HeatingElementOn;
 }

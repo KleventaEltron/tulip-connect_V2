@@ -17,6 +17,8 @@
 #include "files/modbus/heatpump_parameters.h"
 
 #include "files/heating_mode.h"
+#include "files/hybrid_heating.h"
+#include "files/alarms.h"
 #include "files/hot_water_mode.h"
 #include "files/cooling_mode.h"
 #include "files/floor_heating_mode.h"
@@ -44,6 +46,59 @@ bool factorySettingResetInProgress = false;
 
 bool HeatingElementOnTestMode = false;
 bool HotWaterElementOnTestMode = false;
+
+static HYBRID_HEATING_DATA hybridHeatingData;
+static bool heatingOutputsPermitted;
+static bool previousHybridEnabled;
+
+static bool hybridExternalBlock(void)
+{
+    return (GetEvuContact() && ReadSmartEeprom8(SEEP_ADDR_EVU_CONTACT_ENABLE) == true) ||
+        (!GetThermostatContact() && ReadSmartEeprom8(SEEP_ADDR_SWITCH_HEATPUMP_ON_OFF_WITH_THERMOSTAT) == true);
+}
+
+static void applyHeatingAuxiliaryOutputs(void);
+
+static void updateHybridHeating(void)
+{
+    HYBRID_HEATING_INPUT input = {0};
+    HYBRID_HEATING_STATE previousState = hybridHeatingData.state;
+    uint16_t differential = ReadSmartEeprom16(SEEP_ADDR_RETURN_DIFFERENTIAL_VALUE_HEATING);
+    bool curve = ReadSmartEeprom16(SEEP_ADDR_HEATING_CURVE) > 0 &&
+        ReadSmartEeprom16(SEEP_ADDR_HEATING_CURVE) != UINT16_MAX;
+    int32_t target = curve ? (int32_t)UserParameters[ADDRESS_HEATING_SET_TEMPERATURE -
+        START_ADDRESS_USER_PARAMETERS][PARAMETER_ARRAY_DATA_READ_FROM_HEATPUMP] * 10 : getHeatingSetpoint();
+    input.nowSeconds = getsystemOnCounter();
+    input.enabled = ReadSmartEeprom16(SEEP_ADDR_HYBRID_SYSTEM_ENABLED) == true;
+    heatingOutputsPermitted = ReadSmartEeprom8(SEEP_ADDR_DISPLAY_PUMP_ON) == true &&
+        !hybridExternalBlock() && !app_active_mode_controllerData.heatpumpForcedOff &&
+        input.nowSeconds >= 30 && input.nowSeconds != UINT32_MAX;
+    input.allowed = heatingOutputsPermitted;
+    input.heatingSelected = getActiveStateValue() == HEATING || getActiveStateValue() == HOT_WATER_HEATING;
+    input.heatingSide = (getActiveStateValue() == HEATING ||
+        (getActiveStateValue() == HOT_WATER_HEATING && getHotWaterHeatingModeData().state < HOT_WATER_HEATING_INITIALIZE_HOT_WATER)) &&
+        getSterilisationMode() != ACTIVE && getStatus3WayValve() == VALVE_IS_ON_HEATING_CIRCUIT;
+    input.temperatureDeciC = GetNtcTemperature(NTC_HEATING_BUFFER);
+    input.valid = NTC_HeatingTemperatureFresh(input.nowSeconds, 5) && target > 0 && target <= 940 &&
+        differential > 0 && differential <= 94 && (!curve || !GetAlarmStatus(ALARM_HEATPUMP_COMMUNICATION));
+    input.targetDeciC = input.valid ? (int16_t)target : 0;
+    input.restartDeciC = input.valid ? (int16_t)(target - (int32_t)differential * 10) : 0;
+    input.delaySeconds = (uint32_t)HYBRID_HEATING_DecodeDelay(
+        ReadSmartEeprom16(SEEP_ADDR_HYBRID_HEATING_DELAY_MINUTES)) * 60;
+    HYBRID_HEATING_Update(&hybridHeatingData, &input);
+    if (previousState != hybridHeatingData.state)
+        SYS_CONSOLE_PRINT("Hybrid heating: state=%u reason=%u elapsed=%lu s delay=%lu s buffer=%d target=%d deciC\r\n",
+            (unsigned)hybridHeatingData.state, (unsigned)hybridHeatingData.reason,
+            (unsigned long)hybridHeatingData.elapsedSeconds, (unsigned long)input.delaySeconds,
+            input.temperatureDeciC, input.targetDeciC);
+    if (input.enabled) applyHeatingAuxiliaryOutputs();
+    else if (previousHybridEnabled) {
+        // Release immediately; legacy element control resumes only after normal guards.
+        HybridActiveRelayClear();
+        TurnOffHeatingElementHeatingBuffer();
+    }
+    previousHybridEnabled = input.enabled;
+}
 
 
 void debugPowerConsumption(void) {
@@ -595,20 +650,24 @@ void checkIfTestModeDoSomething(void)
     previousBit = currentBit;
 }
 
- void checkHeatingElementOrHybridStates() {
-    
-     // Heating element
-    if ((getHeatingElementBoolFromHotwaterHeatingMode() == true) || 
-            (getHeatingElementBoolFromHeatingMode() == true)     || 
-            (getHeatingElementBoolFromEmergencyMode() == true)   ||
-            (getHeatingElementOnTestMode() == true)) {
-        //TurnOnHeatingElementHeatingBuffer();
-        TurnOnAuxiliaryHeatingSource();
-    }
-    else{
+static void applyHeatingAuxiliaryOutputs(void)
+{
+    bool normalElementRequest = getHeatingElementBoolFromHotwaterHeatingMode() || getHeatingElementBoolFromHeatingMode();
+    bool overrideRequest = getHeatingElementBoolFromEmergencyMode() || getHeatingElementOnTestMode();
+    bool enabled = ReadSmartEeprom16(SEEP_ADDR_HYBRID_SYSTEM_ENABLED) == true;
+    bool requested = enabled ? heatingOutputsPermitted && (hybridHeatingData.request || overrideRequest) :
+        normalElementRequest || overrideRequest;
+    if (requested) TurnOnAuxiliaryHeatingSource();
+    else {
         TurnOffHeatingElementHeatingBuffer();
         HybridActiveRelayClear();
     }
+}
+
+ void checkHeatingElementOrHybridStates() {
+
+     // Heating element
+    applyHeatingAuxiliaryOutputs();
 
     // Hot water element
     if ((getHotwaterElementBoolFromHotwaterHeatingMode() == true) ||
@@ -1080,6 +1139,11 @@ void APP_ACTIVE_MODE_CONTROLLER_Initialize ( void )
     app_active_mode_controllerData.dip1SwitchPreviousState = GetDip1();
     app_active_mode_controllerData.resetFactorySettings = false;
     app_active_mode_controllerData.heatpumpForcedOff = false;
+    HYBRID_HEATING_Initialize(&hybridHeatingData);
+    heatingOutputsPermitted = false;
+    previousHybridEnabled = false;
+    HybridActiveRelayClear();
+    TurnOffHeatingElementHeatingBuffer();
     
     // Reset the system stuck protection counter
     //setSystemStuckProtectionCounter(0);
@@ -1173,6 +1237,8 @@ void APP_ACTIVE_MODE_CONTROLLER_Tasks ( void )
      */
     //app_active_mode_controllerData.currentRunningMode = ReadSmartEeprom16(SEEP_ADDR_HEATPUMP_MODE);
     app_active_mode_controllerData.currentRunningMode = determineRunningMode();
+    // Must run before controller guards: OFF releases the relay; DHW pauses time.
+    updateHybridHeating();
     
     /*
      *

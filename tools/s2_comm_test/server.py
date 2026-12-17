@@ -4,6 +4,7 @@ import base64
 import datetime as dt
 import hashlib
 import ipaddress
+import re
 import json
 import os
 from pathlib import Path
@@ -151,10 +152,12 @@ class Handler(BaseHTTPRequestHandler):
         value = self.headers.get('Authorization', '')
         return value[7:] if value.startswith('Bearer ') else ''
     def reply(self, code, body):
-        data = json.dumps(body, separators=(',', ':')).encode()
+        data = b'' if code == 204 else json.dumps(body, separators=(',', ':')).encode()
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
+        if self.close_connection:
+            self.send_header('Connection', 'close')
         self.end_headers()
         self.wfile.write(data)
     def do_POST(self):
@@ -168,6 +171,10 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(raw) if raw else {}
             if not isinstance(request, dict):
                 return self.reply(400, {})
+            pairing = getattr(self.server, 'pairing', None)
+            result = pairing.post(self.path, self.bearer(), request) if pairing else None
+            if result is not None:
+                return self.reply(*result)
             if self.path == '/v1/initiateSession':
                 code, body = self.state.initiate(self.bearer(), request)
             elif self.path == '/v1/confirmAccessToken':
@@ -209,7 +216,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.frame(8, data)
                 raise ConnectionError('normal close')
             if op == 9:
-                self.frame(10, data)
+                if self.server.ignore_pings:
+                    print("S2 WS: Ping received; Pong deliberately suppressed", flush=True)
+                else:
+                    self.frame(10, data)
+                    print("S2 WS: Ping received; Pong sent", flush=True)
                 continue
             if op == 10:
                 continue
@@ -225,9 +236,13 @@ class Handler(BaseHTTPRequestHandler):
         self.state.check[obj['message_type']].validate(obj)
         self.frame(1, json.dumps(obj, separators=(',', ':')).encode())
     def do_GET(self):
-        self.close_connection = True
+        pairing = getattr(self.server, 'pairing', None)
+        result = pairing.get(self.path) if pairing else None
+        if result is not None:
+            return self.reply(*result)
         if self.path != '/s2':
             return self.reply(404, {})
+        self.close_connection = True  # WebSocket exchange owns this connection.
         with self.state.lock:
             until = self.state.communications.pop(self.bearer(), 0)
         if until <= time.monotonic():
@@ -242,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Connection', 'Upgrade')
             self.send_header('Sec-WebSocket-Accept', accept)
             self.end_headers()
-            self.connection.settimeout(35)
+            self.connection.settimeout(90)
             self.exchange()
         except (ConnectionError, TimeoutError, ValueError, OSError, ValidationError) as error:
             print('Bench connection ended:', type(error).__name__, flush=True)
@@ -255,7 +270,8 @@ class Handler(BaseHTTPRequestHandler):
             return identifier
         def ack(message):
             self.send_json(dict(message_type='ReceptionStatus', subject_message_id=message['message_id'], status='OK'))
-        send('Handshake', role='CEM', supported_protocol_versions=[VERSION])
+        # Connect already negotiated the message version through HTTPS.
+        # A legacy test client may still explicitly initiate a bare-S2 handshake.
         rm_handshake = details = measured = selected = rejected = passed = False
         reject_id = select_id = None
         while True:
@@ -278,28 +294,46 @@ class Handler(BaseHTTPRequestHandler):
                 if rm_handshake or message['role'] != 'RM' or VERSION not in message.get('supported_protocol_versions', []):
                     raise ValueError('invalid RM handshake')
                 rm_handshake = True
+                send('Handshake', role='CEM', supported_protocol_versions=[VERSION])
                 ack(message)
                 send('HandshakeResponse', selected_protocol_version=VERSION)
             elif kind == 'ResourceManagerDetails':
-                if not rm_handshake or message['available_control_types'] != ['NOT_CONTROLABLE'] or 'simulated' not in message.get('name', ''):
-                    raise ValueError('not a simulated non-controllable resource')
+                if message['available_control_types'] != ['NOT_CONTROLABLE']:
+                    raise ValueError('not a non-controllable resource')
+                if message.get('manufacturer') == 'Tulip':
+                    serial = message.get('serial_number', '')
+                    firmware = message.get('firmware_version', '')
+                    if (message.get('model') != 'Tulip Connect V2' or
+                        message.get('name') != 'Tulip heat pump and buffer (master outdoor meter)' or
+                        not re.fullmatch(r'(?:[0-9A-F]{2}:){7}[0-9A-F]{2}', serial) or
+                        not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', firmware) or
+                        message['resource_id'] != 'tulip-connect-' + serial.replace(':', '').lower()):
+                        raise ValueError('invalid Tulip resource identity')
+                    print('S2 Tulip identity:', json.dumps({key: message[key] for key in
+                        ('resource_id', 'name', 'manufacturer', 'model', 'serial_number', 'firmware_version')}), flush=True)
+                    print('S2 meter optional: master outdoor unit only; physical control disabled.', flush=True)
+                elif 'simulated' not in message.get('name', ''):
+                    raise ValueError('unrecognised bench resource identity')
                 details = True
                 ack(message)
                 select_id = send('SelectControlType', control_type='NOT_CONTROLABLE')
                 # Intentional negative test: no FRBC instructions or pump commands.
                 reject_id = send('SelectControlType', control_type='FILL_RATE_BASED_CONTROL')
             elif kind == 'PowerMeasurement':
-                if not details or message['values'] != [{'commodity_quantity': 'ELECTRIC.POWER.L1', 'value': 0}]:
-                    raise ValueError('unexpected simulated measurement')
+                if (not details or len(message['values']) != 1 or
+                    message['values'][0]['commodity_quantity'] != 'ELECTRIC.POWER.L1' or
+                    message['values'][0]['value'] < 0):
+                    raise ValueError('unexpected power measurement')
+                print('S2 master outdoor input power (W):', message['values'][0]['value'], message['measurement_timestamp'], flush=True)
                 measured = True
                 ack(message)
             else:
                 raise ValueError('unexpected RM message')
             print('S2 RX:', kind, flush=True)
-            if rm_handshake and details and measured and selected and rejected and not expected and not passed:
+            if details and selected and rejected and not expected and not passed:
                 passed = True
                 self.state.passed.set()
-                print('S2 COMM TEST PASS: both directions, correlated responses, simulated measurement and control rejection.', flush=True)
+                print('S2 COMM TEST PASS: both directions, correlated responses, control rejection; meter optional.', flush=True)
 
 
 class ServerLease:
@@ -357,7 +391,7 @@ def reset_device(directory):
     print('Bench token state restored for an EEPROM-erased controller. Existing state backed up if present; certificates and identities unchanged.', flush=True)
 
 
-def create_server(directory, bind):
+def create_server(directory, bind, ignore_pings=False, pairing_code=None):
     lease = ServerLease(directory)
     server = None
     try:
@@ -366,10 +400,17 @@ def create_server(directory, bind):
         server.lease = lease
         server.daemon_threads = True
         server.state = state
+        if pairing_code:
+            from pairing import Pairing
+            server.pairing = Pairing(state, pairing_code)
+        server.ignore_pings = ignore_pings
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.maximum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(directory/'server.pem', directory/'server-key.pem')
+        # LAN pairing requires the full chain, including the self-signed root.
+        chain=directory/'server-chain.pem'
+        chain.write_bytes((directory/'server.pem').read_bytes()+(directory/'ca.pem').read_bytes())
+        context.load_cert_chain(chain, directory/'server-key.pem')
         server.socket = context.wrap_socket(server.socket, server_side=True)
         return server
     except Exception:
@@ -390,6 +431,8 @@ def main():
     commands.add_parser('reset-device', help='Restore initial lab token after controller EEPROM erase; server must be stopped')
     serve = commands.add_parser('serve')
     serve.add_argument('--bind', default='127.0.0.1', help='Use the PC LAN address to accept the board connection')
+    serve.add_argument("--ignore-pings", action="store_true", help="Suppress Pong replies to test controller heartbeat recovery")
+    serve.add_argument("--pairing", action="store_true", help="Enable genuine LAN pairing; securely prompt for a temporary code valid twenty minutes")
     args = parser.parse_args()
     if args.command == 'init':
         initialize(args.directory, args.ip, args.hostname, args.port)
@@ -399,7 +442,9 @@ def main():
         except RuntimeError as error:
             parser.error(str(error))
     else:
-        server = create_server(args.directory, args.bind)
+        from getpass import getpass
+        pairing_code = getpass("Temporary CEM pairing code (also enter in portal): ") if args.pairing else None
+        server = create_server(args.directory, args.bind, args.ignore_pings, pairing_code)
         print('Bench CEM listening; credentials are not printed. Ctrl+C stops.', flush=True)
         try:
             server.serve_forever()

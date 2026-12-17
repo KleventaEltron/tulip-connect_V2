@@ -32,6 +32,9 @@ typedef struct
     uint32_t stackRestarts; /* Actual recovery teardowns since initialization. */
 } NETWORK_MANAGER_STATUS;
 
+/* Minimum spacing for client-requested full-stack recovery. Physical stack
+ * failures retain their existing startup/address recovery policy. */
+#define NETWORK_MANAGER_RECOVERY_COOLDOWN_MS 900000u
 /* Main-loop only. Call Initialize once after SYS_Initialize. */
 void NETWORK_MANAGER_Initialize(void);
 void NETWORK_MANAGER_Tasks(void);
@@ -42,6 +45,11 @@ bool NETWORK_MANAGER_SetHardwareEui(const uint8_t eui[8]);
  * Register before opening sockets. Maximum four distinct clients. */
 typedef void (*NETWORK_MANAGER_DOWN_CALLBACK)(void);
 bool NETWORK_MANAGER_RegisterDownCallback(NETWORK_MANAGER_DOWN_CALLBACK callback);
+/* Queue a recovery request; never tears down synchronously. Accepted only while
+ * READY, with a valid clock, outside cooldown and without an existing request.
+ * Tasks rechecks readiness, notifies all clients, then tears down. Readiness loss
+ * cancels an unserved request. No application/pump reset is performed. */
+bool NETWORK_MANAGER_RequestRecovery(void);
 /* Last sampled status; READY does not guarantee server/Internet reachability. */
 NETWORK_MANAGER_STATUS NETWORK_MANAGER_GetStatus(void);
 bool NETWORK_MANAGER_IsReady(void);

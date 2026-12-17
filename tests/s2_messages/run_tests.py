@@ -16,6 +16,8 @@ import threading
 
 p=argparse.ArgumentParser()
 p.add_argument('--cc',default=os.environ.get('CC','cc'))
+p.add_argument("--no-meter",action="store_true")
+p.add_argument("--connect",action="store_true")
 a=p.parse_args()
 r=Path(__file__).resolve().parents[2]
 cc=[a.cc]+(['cc'] if Path(a.cc).stem.lower()=='zig' else [])
@@ -88,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix='s2-messages-') as temp:
             headers=b''
             while not headers.endswith(b'\r\n\r\n'):headers+=exact(sock,1)
             assert headers.startswith(b'HTTP/1.1 101')
-            proc=subprocess.Popen([str(exe),'interactive'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+            proc=subprocess.Popen([str(exe),('connect-no-meter' if a.no_meter else 'connect') if a.connect else ('no-meter' if a.no_meter else 'interactive')],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
             def cycle(message=None):
                 if message is not None:
                     proc.stdin.write(json.dumps(message)+'\n');proc.stdin.flush()
@@ -98,13 +100,39 @@ with tempfile.TemporaryDirectory(prefix='s2-messages-') as temp:
                     assert line,'C engine exited'
                     if line=='#READY':return passed
                     if line=='#PASS':passed=True;continue
-                    obj=json.loads(line);server.state.check[obj['message_type']].validate(obj);send(sock,obj)
+                    obj=json.loads(line);server.state.check[obj['message_type']].validate(obj)
+                    if obj['message_type']=='ResourceManagerDetails':
+                        assert obj['resource_id']=='tulip-connect-fcc23dfffe584793'
+                        assert obj['serial_number']=='FC:C2:3D:FF:FE:58:47:93'
+                        assert obj['firmware_version']=='2.0.22' and obj['model']=='Tulip Connect V2'
+                        assert obj['available_control_types']==['NOT_CONTROLABLE']
+                    if obj["message_type"]=="PowerMeasurement":
+                        assert not a.no_meter and obj["values"][0]["value"]==1234.5
+                    send(sock,obj)
             try:
                 cycle()
                 for i in range(30):
                     if cycle(receive(sock)):break
                 else:raise AssertionError('two-way exchange did not complete')
                 assert server.state.passed.wait(3),'server did not confirm pass'
+                # Real fixture echoes opaque Ping payloads and can simulate silence.
+                probe=b'heartbeat-test'
+                send(sock,probe,9)
+                assert exact(sock,2)==bytes([0x8a,len(probe)])
+                assert exact(sock,len(probe))==probe
+                server.ignore_pings=True
+                sock.settimeout(0.15)
+                send(sock,probe,9)
+                try:
+                    sock.recv(1)
+                    raise AssertionError('silent fixture unexpectedly replied')
+                except socket.timeout:
+                    pass
+                server.ignore_pings=False
+                sock.settimeout(5)
+                send(sock,probe,9)
+                assert exact(sock,2)==bytes([0x8a,len(probe)])
+                assert exact(sock,len(probe))==probe
                 send(sock,struct.pack('!H',1000),8)
             finally:
                 proc.stdin.close();proc.wait(timeout=5);assert proc.returncode==0

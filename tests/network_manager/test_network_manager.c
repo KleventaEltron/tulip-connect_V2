@@ -52,7 +52,7 @@ static void expect(NETWORK_MANAGER_STATE state, uint32_t expectedAddress)
 }
 static uint64_t now;
 static unsigned starts, stops, notifications;
-static bool failStart, clientSocket;
+static bool failStart, clientSocket, s2Socket;
 const int testMacDriver = 0;
 const TCPIP_STACK_MODULE_CONFIG TCPIP_STACK_MODULE_CONFIG_TBL[] = {{0}};
 const size_t TCPIP_STACK_MODULE_CONFIG_TBL_SIZE = 1;
@@ -70,7 +70,7 @@ SYS_MODULE_OBJ TCPIP_STACK_Initialize(int index, const SYS_MODULE_INIT *init)
 }
 void TCPIP_STACK_Deinitialize(SYS_MODULE_OBJ object)
 {
-    assert(object == sysObj.tcpip && !clientSocket);
+    assert(object == sysObj.tcpip && !clientSocket && !s2Socket);
     assert(notifications > stops); /* Clients notified before teardown. */
     stops++;
     currentHandle = NULL;
@@ -81,6 +81,7 @@ static void clientDown(void)
     notifications++;
     clientSocket = false;
 }
+static void s2Down(void) { assert(sysObj.tcpip!=SYS_MODULE_OBJ_INVALID);s2Socket=false; }
 static void other1(void) {}
 static void other2(void) {}
 static void other3(void) {}
@@ -91,6 +92,7 @@ int main(void)
     int interfaceA, interfaceB;
     const uint8_t eui[8] = {0xFC,0xC2,0x3D,0x11,0x22,0x33,0x44,0x55};
     sysObj.tcpip = SYS_MODULE_OBJ_INVALID;
+    assert(!NETWORK_MANAGER_RequestRecovery());
     NETWORK_MANAGER_Tasks();
     assert(stackQueries == 0 && starts == 0);
     NETWORK_MANAGER_Initialize();
@@ -176,6 +178,37 @@ int main(void)
     interfaceUp = false;
     expect(NETWORK_MANAGER_INTERFACE_DOWN, 0);
     tick(30000); assert(stops == 5);
+    /* Client-requested recovery: deferred teardown, all clients notified first,
+     * reinitialisation, cooldown and cancelled requests on cable loss. */
+    NETWORK_MANAGER_Initialize();
+    assert(NETWORK_MANAGER_SetHardwareEui(eui));
+    assert(NETWORK_MANAGER_RegisterDownCallback(clientDown));
+    assert(NETWORK_MANAGER_RegisterDownCallback(s2Down));
+    assert(!NETWORK_MANAGER_RequestRecovery());
+    sysObj.tcpip=1;stackStatus=SYS_STATUS_READY;currentHandle=&interfaceA;
+    interfaceUp=linked=addressReady=true;
+    expect(NETWORK_MANAGER_READY,address);
+    unsigned savedStops=stops;
+    clientSocket=s2Socket=true;
+    assert(NETWORK_MANAGER_RequestRecovery());
+    assert(!NETWORK_MANAGER_RequestRecovery());
+    assert(stops==savedStops&&clientSocket&&s2Socket); /* Request is only queued. */
+    expect(NETWORK_MANAGER_STACK_UNAVAILABLE,0);
+    assert(stops==savedStops+1&&!clientSocket&&!s2Socket);
+    assert(NETWORK_MANAGER_GetStatus().stackRestarts==1);
+    tick(4999);assert(sysObj.tcpip==SYS_MODULE_OBJ_INVALID);
+    tick(1);stackStatus=SYS_STATUS_READY;currentHandle=&interfaceB;
+    expect(NETWORK_MANAGER_READY,address);
+    assert(!NETWORK_MANAGER_RequestRecovery());
+    tick(NETWORK_MANAGER_RECOVERY_COOLDOWN_MS-5001u);
+    assert(!NETWORK_MANAGER_RequestRecovery());
+    tick(1);assert(NETWORK_MANAGER_RequestRecovery());
+    linked=false;expect(NETWORK_MANAGER_LINK_DOWN,0);
+    linked=true;expect(NETWORK_MANAGER_READY,address);
+    assert(stops==savedStops+1); /* Pending request cancelled when link went down. */
+    assert(NETWORK_MANAGER_RequestRecovery());
+    expect(NETWORK_MANAGER_STACK_UNAVAILABLE,0);
+    assert(stops==savedStops+2);
     puts("Network-manager startup, MAC, deadlines, client cleanup and recovery tests passed.");
     return 0;
 }

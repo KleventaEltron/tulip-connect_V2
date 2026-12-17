@@ -52,7 +52,7 @@ static bool text(void *user, const char *message, size_t length)
 static void closed(void *user) { (void)user; closes++; }
 static void initialize(void)
 {
-    S2_WS_PLATFORM platform = {NULL, randomBytes, sha1, sendFrame, text, closed};
+    S2_WS_PLATFORM platform = {NULL, randomBytes, sha1, sendFrame, text, closed, NULL};
     randomFails = shaFails = sendFails = textFails = false;
     sent = texts = closes = 0;
     assert(S2_WS_Initialize(&ws, &platform) == S2_WS_OK);
@@ -127,6 +127,11 @@ int main(void)
     const uint8_t multiple[] = {0x81,1,'a',0x81,1,'b',0x8a,0};
     assert(S2_WS_Feed(&ws, multiple, sizeof(multiple)) == S2_WS_OK && texts == 3);
     assert(S2_WS_Ping(&ws) == S2_WS_OK && lastFrame[0] == 0x89);
+    assert(S2_WS_PingPayload(&ws, NULL, 1) == S2_WS_INVALID_ARGUMENT);
+    assert(S2_WS_PingPayload(&ws, (const uint8_t *)"x", 126) == S2_WS_INVALID_ARGUMENT);
+    assert(S2_WS_PingPayload(&ws, (const uint8_t *)"test", 4) == S2_WS_OK);
+    assert(frameLength == 10 && (lastFrame[1] & 0x80) != 0);
+    for (size_t i = 0; i < 4; i++) assert((lastFrame[6+i] ^ lastFrame[2+i]) == (uint8_t)"test"[i]);
     /* Exact bound accepted, 16-bit length, outbound masking and no heap. */
     openConnection(); memset(frame, 'x', sizeof(frame));
     frame[0] = 0x81; frame[1] = 126; frame[2] = 16; frame[3] = 0;

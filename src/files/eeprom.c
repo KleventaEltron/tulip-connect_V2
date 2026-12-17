@@ -4,6 +4,7 @@
 #include <stdbool.h>                    // Defines true
 #include "definitions.h"
 #include "eeprom.h"
+#include "hybrid_heating.h"
 #include "logging.h"
 #include "files/modbus/heatpump_parameters.h"
 
@@ -272,6 +273,7 @@ void restoreEepromValuesToDefault(void)
     WriteSmartEeprom16(SEEP_ADDR_CIRCULATION_PUMP_OFF_TIME_WHEN_HEATPUMP_RUNNING, 120);
     
     WriteSmartEeprom16(SEEP_ADDR_HYBRID_SYSTEM_ENABLED, false);
+    WriteSmartEeprom16(SEEP_ADDR_HYBRID_HEATING_DELAY_MINUTES, HYBRID_HEATING_DELAY_DEFAULT_MINUTES + 1);
     WriteSmartEeprom16(SEEP_ADDR_HYBRID_SYSTEM_ENABLED_ON_HEATING_ELEMENT_RELAIS, false);
     
     WriteSmartEeprom16(SEEP_ADDR_HEATING_MODE_MAX_TIME_WITH_ELEMENT_ON, 3600);

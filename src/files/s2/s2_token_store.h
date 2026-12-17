@@ -26,5 +26,10 @@ S2_TOKEN_STORE_RESULT S2_TOKEN_STORE_Load(S2_TOKEN_STORE *, S2_SESSION_TOKENS *)
 /* Directly usable as S2_SESSION_STORAGE.persist with user pointing to store.
  * No RAM cache: after uncertain commit each operation rereads both slots. */
 bool S2_TOKEN_STORE_Persist(void *, const S2_SESSION_TOKENS *);
+/* Explicit authenticated provisioning of a NEW pairing epoch only. Existing
+ * valid tokens for this binding are retained (idempotent uncertain retry). */
+bool S2_TOKEN_STORE_Provision(S2_TOKEN_STORE *,const char *bootstrap);
+/* Logical credential removal after confirmed protocol unpair. */
+bool S2_TOKEN_STORE_Erase(S2_TOKEN_STORE *);
 void S2_TOKEN_STORE_Clear(S2_TOKEN_STORE *);
 #endif

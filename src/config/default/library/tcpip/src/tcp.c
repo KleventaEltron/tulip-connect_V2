@@ -2358,6 +2358,32 @@ bool TCPIP_TCP_SocketInfoGet(TCP_SOCKET hTCP, TCP_SOCKET_INFO* remoteInfo)
     return true;
 }
 
+/* TULIP diagnostic addition: distinguish unsent bytes from sent/unacked bytes.
+ * Do not extend TCP_SOCKET_INFO: callers may be built against its existing ABI. */
+#include "tcpip/tcp_diagnostics.h"
+bool TCPIP_TCP_DiagnosticsGet(TCP_SOCKET socket, TCPIP_TCP_DIAGNOSTICS *out)
+{
+    TCB_STUB *pSkt = _TcpSocketChk(socket);
+    if(out == NULL) return false;
+    memset(out, 0, sizeof(*out));
+    if(pSkt == NULL || !_TCP_TxPktValid(pSkt)) return false;
+    out->unsent = (uint16_t)(pSkt->txHead >= pSkt->txUnackedTail ?
+        pSkt->txHead - pSkt->txUnackedTail :
+        (pSkt->txEnd - pSkt->txUnackedTail) + (pSkt->txHead - pSkt->txStart));
+    out->unacknowledged = (uint16_t)(pSkt->txUnackedTail >= pSkt->txTail ?
+        pSkt->txUnackedTail - pSkt->txTail :
+        (pSkt->txEnd - pSkt->txTail) + (pSkt->txUnackedTail - pSkt->txStart));
+    out->remoteWindow = pSkt->remoteWindow;
+    out->retries = pSkt->retryCount;
+    out->retryTimerEnabled = pSkt->Flags.bTimerEnabled != 0;
+    out->autoTimerEnabled = pSkt->Flags.bTimer2Enabled != 0;
+    out->nowTicks = SYS_TMR_TickCountGet();
+    out->retryAt = pSkt->eventTime;
+    out->autoAt = pSkt->eventTime2;
+    out->tickFrequency = sysTickFreq;
+    return true;
+}
+
 TCP_SOCKET_FLAGS TCPIP_TCP_SocketFlagsGet(TCP_SOCKET hTCP)
 {
     TCP_SOCKET_FLAGS flags = TCP_SOCKET_FLAG_NONE;

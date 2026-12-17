@@ -235,6 +235,15 @@ void CIRCULATION_PUMP_Tasks()
     
     
     checkLowBufferTemperature(GetNtcTemperature(NTC_HEATING_BUFFER), ReadSmartEeprom16(SEEP_ADDR_CIRCULATION_PUMP_OFF_TEMPERATURE), ReadSmartEeprom16(SEEP_ADDR_CIRCULATION_PUMP_ON_TEMPERATURE), getExternalAmbientTemperature(MASTER_HEATPUMP_IN_CASCADE));
+
+    // External hybrid installation owns circulation, including during anti-seize runs.
+    if (HybridActiveRelayGet() || (getStatusHeatingElementHeatingBuffer() &&
+        ReadSmartEeprom16(SEEP_ADDR_HYBRID_SYSTEM_ENABLED_ON_HEATING_ELEMENT_RELAIS) == true)) {
+        TurnOffCirculationPump();
+        setSecondCounterCirculationPumpTask(0);
+        circulation_pump_data.state = CIRCULATION_PUMP_OFF;
+        return;
+    }
     
     switch ( circulation_pump_data.state )
     {

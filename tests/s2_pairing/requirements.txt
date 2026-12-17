@@ -1,0 +1,2 @@
+-r ../../tools/s2_comm_test/requirements.txt
+PyYAML>=6

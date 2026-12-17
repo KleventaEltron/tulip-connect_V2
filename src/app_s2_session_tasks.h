@@ -4,7 +4,7 @@
 #include "files/s2/s2_https.h"
 #include "files/s2/s2_token_store.h"
 #define APP_S2_SESSION_DNS_MS 10000u
-#define APP_S2_SESSION_MAX_FAILURES 5u
+#define APP_S2_SESSION_RETRY_MAX_MS 60000u
 typedef enum { APP_S2_SESSION_DISABLED=0, APP_S2_SESSION_WAIT_NETWORK,
     APP_S2_SESSION_WAIT_TIME, APP_S2_SESSION_LOAD, APP_S2_SESSION_DNS,
     APP_S2_SESSION_HTTPS_CONNECT, APP_S2_SESSION_HTTPS_WAIT,
@@ -34,6 +34,7 @@ typedef struct {
     const char *apiBase,*clientNodeId,*serverNodeId;
     const uint8_t *caDer;
     size_t caLength;
+    uint8_t trustMode;
     const S2_TOKEN_STORE *tokens;
     void *consumer;
     bool (*text)(void *,const char *,size_t);
@@ -50,6 +51,7 @@ typedef struct {
     S2_SESSION_DETAILS details;
     char apiBase[S2_SESSION_URL_SIZE],client[37],server[37],hostname[254];
     size_t caLength;
+    uint8_t trustMode;
     uint16_t port;
     uint32_t ipv4,phaseAt,retryAt,configuredIpv4;
 } APP_S2_SESSION_WORKSPACE;

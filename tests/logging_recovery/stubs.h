@@ -11,6 +11,10 @@ typedef int TC_TIMER_STATUS;
 typedef struct {uint32_t Val;} IPV4_ADDR;
 #define SYS_STATUS_READY 1
 #define TCPIP_DNS_TYPE_A 1
+#define TCPIP_DNS_RES_OK 0
+#define TCPIP_DNS_RES_PENDING 1
+#define TCPIP_DNS_RES_NO_NAME_ENTRY -1
+#define TCPIP_DNS_RES_SERVER_TMO -5
 #define TCPIP_DNS_RES_NAME_IS_IPADDRESS 2
 #define POST 1
 #define HOST "fixture.invalid"
@@ -29,6 +33,7 @@ bool releaseLoggingLock(void);
 bool setLoggingLock(void);
 bool NETWORK_MANAGER_RegisterDownCallback(void (*)(void));
 bool NETWORK_MANAGER_IsReady(void);
+bool NETWORK_MANAGER_RequestRecovery(void);
 void TC2_TimerStop(void);
 void TC2_TimerStart(void);
 void TC2_Timer32bitCounterSet(unsigned);
@@ -51,7 +56,9 @@ uint32_t TCPIP_STACK_NetAddress(int);
 bool getCurrentUtcTimestamp(void);
 int TCPIP_DNS_Resolve(const char *,int);
 int TCPIP_DNS_Send_Query(const char *,int);
-bool waitOnDNS(void);
+int loggingDnsPoll(void);
+void loggingReportNetworkState(void);
+int TCPIP_DNS_RemoveEntry(const char *);
 bool startSocketConnection(void);
 typedef enum {SOCKET_NOT_CONNECTED,SSL_CREATE_CONNECTION_FAILED,SSL_CONNECTION_SUCCES} SSL_CONNECTION_STATES;
 typedef enum {SSL_BUSY_NEGOTIATING,SSL_SOCKET_NOT_SECURE,SSL_NEGOTIATION_SUCCES} SSL_NEGOTIATION_STATES;
@@ -74,4 +81,10 @@ unsigned getSettingsQueuedAmount(void);
 bool sendUpdatedSettingsList(void);
 bool readServerResponseUpdatedSettingsDone(void);
 void setSettingChangedInDisplay(bool);
+bool APP_S2_PAIRING_StatusPending(void);
+bool APP_S2_PAIRING_PollDue(void);
+void APP_S2_PAIRING_Polled(void);
+bool loggingPairingCommand(void);
+bool sendS2PairingStatus(void);
+bool readS2PairingStatusDone(void);
 #endif

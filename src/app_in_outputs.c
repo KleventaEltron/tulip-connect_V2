@@ -6,6 +6,7 @@
 #include "definitions.h"                // SYS function prototypes
 
 #include "app_in_outputs.h"
+#include "app_s2_comm_test.h"
 #include "app_heatpump_comm.h"
 #include "files\ntc.h"
 #include "files\alarms.h"
@@ -115,6 +116,7 @@ void APP_IN_OUTPUTS_Tasks ( void )
                 adc_dma_done = false;
                 
                 AdcVerwerk();
+                APP_S2_COMM_TEST_ObserveHeatingTemperature(GetNtcTemperature(NTC_HEATING_BUFFER));
                 
                 DMAC_ChannelTransfer(DMAC_CHANNEL_5,(const void *)&ADC1_REGS->ADC_RESULT,(const void *)adc_res,8);
                 DMAC_ChannelTransfer(DMAC_CHANNEL_4,(const void *)adc_seq_regs,(const void *)&ADC1_REGS->ADC_DSEQDATA,16);

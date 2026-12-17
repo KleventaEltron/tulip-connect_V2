@@ -4,6 +4,16 @@
 #include <stdbool.h>                    // Defines true
 #include "definitions.h"
 #include "ntc.h"
+#include "time_counters.h"
+
+static uint32_t lastTemperatureUpdateSeconds;
+static bool temperatureSampleReceived;
+
+bool NTC_HeatingTemperatureFresh(uint32_t nowSeconds, uint32_t maximumAgeSeconds)
+{
+    return temperatureSampleReceived &&
+        (uint32_t)(nowSeconds - lastTemperatureUpdateSeconds) <= maximumAgeSeconds;
+}
 #include "../config/default/peripheral/dmac/plib_dmac.h"
 
 static int16_t ntc_10k_tabel[2][30] =
@@ -86,6 +96,8 @@ void AdcVerwerk(void)
     TempNtc[NTC_HOT_WATER_BUFFER]   = Temp_ntc_10k(adc_res[NTC_HOT_WATER_BUFFER]    , 0);
     TempNtc[NTC_RESERVED_1]         = Temp_ntc_10k(adc_res[NTC_RESERVED_1]          , 0);
     TempNtc[NTC_RESERVED_2]         = Temp_ntc_10k(adc_res[NTC_RESERVED_2]          , 0);
+    lastTemperatureUpdateSeconds = getsystemOnCounter();
+    temperatureSampleReceived = true;
 }
 
 int16_t GetNtcTemperature(uint8_t whichSensor)

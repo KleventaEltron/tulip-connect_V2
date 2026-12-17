@@ -62,7 +62,7 @@ S2_WS_RESULT S2_TRANSPORT_SendText(S2_TRANSPORT *t,const char *text,size_t lengt
 static bool text(void *consumer,const char *message,size_t length)
 { (void)consumer;(void)message;(void)length;return true; }
 static APP_S2_SESSION session(void)
-{ return (APP_S2_SESSION){0x01020304,443,"cem.local","/s2","fresh-token",ca,3,60000}; }
+{ return (APP_S2_SESSION){0x01020304,443,"cem.local","/s2","fresh-token",ca,3,0,60000,NULL}; }
 static void attach(void)
 {
     network=clockReady=handshake=upgrade=true;tlsFails=peerClose=wsFails=false;
@@ -123,6 +123,11 @@ int main(int argc,char **argv)
     for(size_t i=0;i<sizeof(work);i++)assert(bytes[i]==0);
     assert(APP_S2_GetStatus().state==APP_S2_DISABLED);
     unsigned before=starts;tick(1000);assert(starts==before);
+    attach();uint8_t differentLeaf[32]={1};APP_S2_SESSION bound=session();bound.leafFingerprint=differentLeaf;
+    assert(APP_S2_ProvideSession(&bound));tick(1);assert(APP_S2_GetStatus().error==APP_S2_ERROR_TLS);APP_S2_Disable();
     printf("S2 application disabled boot, session lifecycle, expiry, cleanup and one-use tests passed. Workspace: %zu bytes.\n",sizeof(work));
     return 0;
 }
+
+bool S2_TLS_StartPinned(S2_TLS *t,uint32_t ip,uint16_t port,const char *host,const uint8_t root[32],uint32_t now){(void)root;return S2_TLS_Start(t,ip,port,host,ca,sizeof(ca),now);}
+bool S2_TLS_StartPublic(S2_TLS *t,uint32_t ip,uint16_t port,const char *host,uint32_t now){return S2_TLS_Start(t,ip,port,host,ca,sizeof(ca),now);}

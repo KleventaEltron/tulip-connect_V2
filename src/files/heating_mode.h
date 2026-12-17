@@ -17,6 +17,9 @@ extern "C" {
 void HEATING_MODE_Initialize ( void );
 void HEATING_MODE_Tasks ( void );
    
+/* Read-only thresholds used by normal heating-buffer control, in 0.1 C.
+ * False outside active buffer-regulated heating or when inputs are invalid. */
+bool HEATING_MODE_GetBufferBand(int16_t *minimumDeciC,int16_t *maximumDeciC);
 bool getHeatingElementBoolFromHeatingMode();
 const char * getHeatingStateToString();
 

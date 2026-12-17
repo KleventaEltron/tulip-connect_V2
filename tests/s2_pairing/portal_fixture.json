@@ -1,0 +1,49 @@
+{
+    "description": "Public synthetic v4 interoperability vector; code is test data, never a real credential.",
+    "now_utc": 1795609000,
+    "response": {
+        "settings_updates": [],
+        "s2_pairing": {
+            "schema": 4,
+            "request_id": "00112233-4455-4677-8899-aabbccddeeff",
+            "serial": 1,
+            "expires_at": 1795609300,
+            "action": "inspect",
+            "pairing_url": "https://cem.local/pairing/",
+            "network": "LAN",
+            "ipv4_override": "",
+            "node_id": "",
+            "pairing_code": ""
+        }
+    },
+    "pair_response": {
+        "settings_updates": [],
+        "s2_pairing": {
+            "schema": 4,
+            "request_id": "11223344-5566-4788-99aa-bbccddeeff00",
+            "serial": 2,
+            "expires_at": 1795609300,
+            "action": "pair",
+            "pairing_url": "https://cem.local/pairing/",
+            "network": "LAN",
+            "ipv4_override": "",
+            "node_id": "",
+            "pairing_code": "Room-A1b2C3"
+        }
+    },
+    "status_report": {
+        "schema": 4,
+        "request_id": "00112233-4455-4677-8899-aabbccddeeff",
+        "serial": 1,
+        "state": "inspected",
+        "error": "none",
+        "expires_at": 1795609300,
+        "paired": false,
+        "network": "LAN",
+        "pairing_url": "https://cem.local/pairing/",
+        "nodes": [{"id": "11111111-1111-4111-8111-111111111111", "name": "Test CEM", "role": "CEM"}],
+        "selected_node_id": "",
+        "session_api_url": "",
+        "trust": "unpaired"
+    }
+}

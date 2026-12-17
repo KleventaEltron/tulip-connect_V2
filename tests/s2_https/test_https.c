@@ -178,6 +178,19 @@ int main(void)
     setup();initiation();wireLength(200,"");start();badRead=true;drive();assert(http.state==S2_HTTPS_FAILED && writes==0);
     setup();initiation();wireLength(200,"");storageFails=true;start();drive();assert(http.state==S2_HTTPS_FAILED && session.error==S2_SESSION_STORAGE_ERROR && disk.count==1);
     setup();start();S2_HTTPS_Stop(&http);assert(session.state==S2_SESSION_FAILED && http.state==S2_HTTPS_IDLE);
+    /* Pairing exchanges retain bounded raw JSON without driving the session
+     * engine, and cannot use an access token on provisional trust. */
+    S2_SESSION_REQUEST raw={0};raw.method="GET";strcpy(raw.url,"https://cem.local/pairing/");
+    setup();strcpy(json,"[\"v1\"]");wireLength(200,"");tls.provisional=true;
+    assert(S2_HTTPS_BeginRequest(&http,&tls,443,&raw,0));drive();
+    assert(http.state==S2_HTTPS_DONE&&writes==0&&!strcmp(http.body,"[\"v1\"]"));
+    assert(S2_HTTPS_Release(&http)&&tls.state==S2_TLS_VERIFIED&&http.state==S2_HTTPS_IDLE);
+    setup();tls.provisional=true;raw.method="POST";strcpy(raw.url,"https://cem.local/pairing/v1/requestConnectionDetails");strcpy(raw.bearer,"attempt-token");strcpy(raw.body,"{}");
+    assert(!S2_HTTPS_BeginRequest(&http,&tls,443,&raw,0)&&outputLength==0);
+    setup();tls.provisional=true;strcpy(raw.url,"https://cem.local/pairing/v1/finalizePairing");strcpy(raw.body,"{\"success\":false}");
+    assert(S2_HTTPS_BeginRequest(&http,&tls,443,&raw,0));S2_HTTPS_Stop(&http);
+    setup();memset(&raw,0,sizeof(raw));raw.method="GET";strcpy(raw.url,"https://cem.local/pairing/");blockRead=true;
+    assert(S2_HTTPS_BeginRequest(&http,&tls,443,&raw,0));now=15000;S2_HTTPS_Tasks(&http,now);assert(http.state==S2_HTTPS_FAILED);
     printf("HTTPS partial I/O, framing, token-flow integration, EOF, bounds and failure tests passed. Context: %zu bytes.\n",sizeof(http));
     return 0;
 }

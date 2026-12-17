@@ -140,6 +140,68 @@
 #define SEEP_ADDR
 
 //.....
+// One-shot pairing command receipt; no pairing code or nonce is persisted.
+#define SEEP_ADDR_S2_PAIR_RECEIPT_SLOT0                 148
+#define SEEP_ADDR_S2_PAIR_RECEIPT_SLOT1                 192
+#define SEEP_ADDR_HYBRID_HEATING_DELAY_MINUTES          236 // 2 bytes: minutes + 1; 0/FFFF = default, outside S2 journals
+#define SEEP_S2_PAIR_RECEIPT_RECORD_SIZE                44
+// Field address = slot start + offset (slot 0 / slot 1).
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_SCHEMA               0 // 2 bytes: 148 / 192
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_ACTION               2 // 1 byte:  150 / 194
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_STATE                3 // 1 byte:  151 / 195
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_SERIAL               4 // 4 bytes: 152 / 196
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_REQUEST_ID           8 //16 bytes: 156 / 200
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_EXPIRES_AT          24 // 4 bytes: 172 / 216
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_ERROR               28 // 1 byte:  176 / 220
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_HOLD                29 // 1 byte:  177 / 221
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_RESERVED            30 // 2 bytes: 178 / 222
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_GENERATION          32 // 4 bytes: 180 / 224
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_CRC32               36 // 4 bytes: 184 / 228
+#define SEEP_OFFSET_S2_PAIR_RECEIPT_COMMIT              40 // 4 bytes: 188 / 232
+
+// Installation journal [256,304), two identical 24-byte records.
+#define SEEP_ADDR_S2_INSTALLATION_SLOT0                 256
+#define SEEP_ADDR_S2_INSTALLATION_SLOT1                 280
+#define SEEP_S2_INSTALLATION_RECORD_SIZE                24
+// Field address = selected record start + offset. Slot 0 / slot 1 positions:
+#define SEEP_OFFSET_S2_INSTALLATION_SCHEMA              0  // 2 bytes: 256 / 280
+#define SEEP_OFFSET_S2_INSTALLATION_FLAGS               2  // 1 byte:  258 / 282
+#define SEEP_OFFSET_S2_INSTALLATION_METER_PHASES         3  // 1 byte:  259 / 283
+#define SEEP_OFFSET_S2_INSTALLATION_BUFFER_VOLUME_LITRES 4  // 2 bytes: 260 / 284
+#define SEEP_OFFSET_S2_INSTALLATION_THERMAL_OUTPUT_100W  6  // 2 bytes: 262 / 286
+#define SEEP_OFFSET_S2_INSTALLATION_ENABLED             8  // 1 byte:  264 / 288; schema 2
+#define SEEP_OFFSET_S2_INSTALLATION_RESERVED            9  // 3 bytes: 265 / 289; schema 2
+#define SEEP_OFFSET_S2_INSTALLATION_GENERATION          12 // 4 bytes: 268 / 292
+#define SEEP_OFFSET_S2_INSTALLATION_CRC32               16 // 4 bytes: 272 / 296
+#define SEEP_OFFSET_S2_INSTALLATION_COMMIT              20 // 4 bytes: 276 / 300
+
+// Configurable CEM journal: compact CA profile, two 716-byte records.
+#define SEEP_ADDR_S2_CONNECTION_SLOT0                  304
+#define SEEP_ADDR_S2_CONNECTION_SLOT1                  3072
+#define SEEP_S2_CONNECTION_RECORD_SIZE                 716
+#define SEEP_OFFSET_S2_CONNECTION_SCHEMA               0
+#define SEEP_OFFSET_S2_CONNECTION_CA_LENGTH            2
+#define SEEP_OFFSET_S2_CONNECTION_PORT                 4
+#define SEEP_OFFSET_S2_CONNECTION_HOST_LENGTH          6
+#define SEEP_OFFSET_S2_CONNECTION_PATH_LENGTH          7
+#define SEEP_OFFSET_S2_CONNECTION_IPV4                 8
+#define SEEP_OFFSET_S2_CONNECTION_GENERATION           12
+#define SEEP_OFFSET_S2_CONNECTION_REQUEST_ID           16
+#define SEEP_OFFSET_S2_CONNECTION_HOST                 32
+#define SEEP_OFFSET_S2_CONNECTION_PATH                 96
+#define SEEP_OFFSET_S2_CONNECTION_CLIENT_ID            144
+#define SEEP_OFFSET_S2_CONNECTION_SERVER_ID            160
+#define SEEP_OFFSET_S2_CONNECTION_BOOTSTRAP            176
+#define SEEP_OFFSET_S2_CONNECTION_CA                   208
+#define SEEP_OFFSET_S2_CONNECTION_PUBLIC_SHA256        656
+#define SEEP_OFFSET_S2_CONNECTION_PAIRING_EPOCH         688
+#define SEEP_OFFSET_S2_CONNECTION_RESET                704
+#define SEEP_OFFSET_S2_CONNECTION_SEEDED               705
+#define SEEP_OFFSET_S2_CONNECTION_TRUST_MODE           706 // v3: zero; paired: 1 LAN pin / 2 public PKI
+#define SEEP_OFFSET_S2_CONNECTION_RESERVED             707 // 1 byte, zero
+#define SEEP_OFFSET_S2_CONNECTION_CRC32                708
+#define SEEP_OFFSET_S2_CONNECTION_COMMIT               712
+
 // Reserved S2 journal logical ranges; bootloader preservation must be verified.
 // No startup writes: populated only by the explicitly initialized S2 adapter.
 #define SEEP_ADDR_S2_TOKEN_SLOT0         1024u // reserve [1024,2048)
@@ -158,4 +220,4 @@ void SmartEepromInit(void);
 void restoreEepromValuesToDefault(void);
 void printCustomEepromParameters(void);
 
-#endif 
+#endif

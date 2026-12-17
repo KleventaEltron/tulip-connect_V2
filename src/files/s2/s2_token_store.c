@@ -92,4 +92,36 @@ bool S2_TOKEN_STORE_Persist(void *user,const S2_SESSION_TOKENS *tokens) {
 done:
     wipe(b,sizeof(b)); return ok;
 }
+bool S2_TOKEN_STORE_Provision(S2_TOKEN_STORE *s,const char *bootstrap) {
+    uint8_t b[2][S2_TOKEN_STORE_SLOT_SIZE],zero=0,marker=COMMIT;
+    S2_SESSION_TOKENS existing;S2_TOKEN_STORE scope;bool a,bValid,ok=false;int latest;unsigned target;size_t n;uint32_t generation;
+    S2_TOKEN_STORE_RESULT result;
+    if(!s||!bootstrap||!(n=strlen(bootstrap))||n>=S2_SESSION_TOKEN_SIZE)return false;
+    result=S2_TOKEN_STORE_Load(s,&existing);
+    if(result==S2_TOKEN_STORE_OK&&existing.count) {wipe(&existing,sizeof(existing));return true;}
+    wipe(&existing,sizeof(existing));
+    if(result==S2_TOKEN_STORE_IO_ERROR)return false;
+    if(!s->io.read(s->io.user,0,0,b[0],sizeof(b[0]))||!s->io.read(s->io.user,1,0,b[1],sizeof(b[1])))goto done;
+    scope=*s;memcpy(scope.binding,b[0]+8,32);a=valid(&scope,b[0]);
+    memcpy(scope.binding,b[1]+8,32);bValid=valid(&scope,b[1]);latest=newest(a,bValid,b[0],b[1]);
+    target=latest==0?1u:0u;generation=latest<0?0:get32(b[latest]+4)+1u;
+    memset(b[target],0,sizeof(b[target]));memcpy(b[target],"S2T1",4);put32(b[target]+4,generation);
+    memcpy(b[target]+8,s->binding,32);b[target][40]=1;memcpy(b[target]+41,bootstrap,n);
+    put32(b[target]+CRC_OFFSET,crc(b[target],CRC_OFFSET));
+    if(!s->io.write(s->io.user,target,COMMIT_OFFSET,&zero,1)||!s->io.sync(s->io.user)||
+       !s->io.write(s->io.user,target,0,b[target],COMMIT_OFFSET)||!s->io.sync(s->io.user)||
+       !s->io.write(s->io.user,target,COMMIT_OFFSET,&marker,1)||!s->io.sync(s->io.user))goto done;
+    b[target][COMMIT_OFFSET]=marker;
+    ok=s->io.read(s->io.user,target,0,b[1u-target],S2_TOKEN_STORE_SLOT_SIZE)&&!memcmp(b[target],b[1u-target],S2_TOKEN_STORE_SLOT_SIZE);
+ done:wipe(b,sizeof(b));wipe(&scope,sizeof(scope));return ok;
+}
+bool S2_TOKEN_STORE_Erase(S2_TOKEN_STORE *s) {
+ uint8_t blank[64];unsigned slot;size_t offset;
+ if(!s||!s->io.write||!s->io.sync)return false;memset(blank,255,sizeof(blank));
+ for(slot=0;slot<2;slot++)for(offset=0;offset<S2_TOKEN_STORE_SLOT_SIZE;offset+=sizeof(blank)){
+  size_t n=S2_TOKEN_STORE_SLOT_SIZE-offset;if(n>sizeof(blank))n=sizeof(blank);
+  if(!s->io.write(s->io.user,slot,offset,blank,n))return false;
+ }
+ return s->io.sync(s->io.user);
+}
 void S2_TOKEN_STORE_Clear(S2_TOKEN_STORE *s) { if(s) wipe(s,sizeof(*s)); }

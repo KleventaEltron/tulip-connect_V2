@@ -2,15 +2,22 @@
 #include <string.h>
 #include <stdbool.h>                   
 #include "definitions.h"
+#include "tcpip/tcp_diagnostics.h"
 #include "configuration.h"
 
 #include "logging.h"
+#include "s2/s2_installation_same54.h"
+#include "s2/s2_connection_same54.h"
+#include "s2/s2_comm_test_config.h"
+#include "app_s2_pairing_tasks.h"
 #include "network_manager.h"
 #include "logging_http.h"
 #include "modbus/heatpump_parameters.h"
 #include "i2c/mac.h"
 #include "alarms.h"
 #include "eeprom.h"
+#include "hybrid_heating.h"
+#include "crypto_random.h"
 #include "ntc.h"
 #include "../config/default/user.h"
 #include "../app_sd_card_tasks.h"
@@ -54,6 +61,11 @@ static char settingsNetworkBuffer[4096];
 NET_PRES_SKT_HANDLE_T   log_socket = INVALID_SOCKET;
 IP_MULTI_ADDRESS        address;
 static LOG_HTTP_TX loggingTx;
+typedef enum { LOG_REQUEST_UNKNOWN, LOG_REQUEST_REALTIME, LOG_REQUEST_SETTINGS_GET,
+    LOG_REQUEST_SETTINGS_POST, LOG_REQUEST_PAIRING } LOG_REQUEST_KIND;
+static LOG_REQUEST_KIND loggingRequestKind;
+static bool realtimeIdentityActive;
+static char realtimeUploadId[37];
 static LOG_HTTP_RESPONSE loggingResponse;
 static bool loggingFault,loggingRxComplete;
 static uint32_t loggingProgress;
@@ -674,7 +686,10 @@ static int nextRealtime(void *user,const uint8_t **data,size_t *length) {
     char device[20];int n;(void)user;
     switch(realtimeStage) {
         case 0:
-            n=snprintf(loggingChunk,sizeof(loggingChunk),"{\"date_time_utc\":\"%s\",\"checksum\":\"xxxyyy\",\"devices\":[",NTP_TIME_BUFFER);
+            if(realtimeUploadId[0])
+                n=snprintf(loggingChunk,sizeof(loggingChunk),"{\"date_time_utc\":\"%s\",\"upload_id\":\"%s\",\"checksum\":\"xxxyyy\",\"devices\":[",NTP_TIME_BUFFER,realtimeUploadId);
+            else
+                n=snprintf(loggingChunk,sizeof(loggingChunk),"{\"date_time_utc\":\"%s\",\"checksum\":\"xxxyyy\",\"devices\":[",NTP_TIME_BUFFER);
             if(n<0||(size_t)n>=sizeof(loggingChunk))return -1;
             *data=(const uint8_t*)loggingChunk;*length=(size_t)n;realtimeStage=1;return 1;
         case 1:
@@ -696,8 +711,26 @@ static int nextRealtime(void *user,const uint8_t **data,size_t *length) {
 }
 bool TULIP_REQUEST_TESTER(char request[],char path[]) {
     int n;if(loggingTransmitBusy())return false;
+    if(!realtimeIdentityActive) {
+        uint8_t id[16];
+        realtimeUploadId[0]=0;
+        if(TULIP_CryptoRandom(NULL,id,sizeof(id))) {
+            id[6]=(id[6]&15u)|64u;id[8]=(id[8]&63u)|128u;
+            snprintf(realtimeUploadId,sizeof(realtimeUploadId),
+                "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                id[0],id[1],id[2],id[3],id[4],id[5],id[6],id[7],
+                id[8],id[9],id[10],id[11],id[12],id[13],id[14],id[15]);
+        } else SYS_CONSOLE_MESSAGE("Logging upload ID unavailable; using legacy upload\r\n");
+        realtimeIdentityActive=true;
+    }
     n=snprintf(settingsNetworkBuffer,sizeof(settingsNetworkBuffer),"%s /%s HTTP/1.1\r\nHost: %s\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nContent-Type: application/json\r\nAuthorization: Bearer %s\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n",request,path,HOST,TOKEN);
     realtimeStage=0;realtimeDevice=0;realtimeMask=getCascadeSlaveStatus();DEVICE_TYPE_REQUESTED=-1;
+    if(realtimeMask==UINT16_MAX) {
+        // Unknown/unsupported register is not evidence that fifteen slaves exist.
+        realtimeMask=0;
+        SYS_CONSOLE_MESSAGE("Logging cascade status unknown; sending Connect and master only\r\n");
+    }
+    loggingRequestKind=LOG_REQUEST_REALTIME;
     return n>0&&(size_t)n<sizeof(settingsNetworkBuffer)&&beginLoggingRequest((size_t)n,nextRealtime);
 }
 
@@ -911,15 +944,56 @@ SSL_NEGOTIATION_STATES waitForConnection ( void ) {
 /*
  * Parse the DNS for the server
  */
-bool waitOnDNS ( void ) {
-    TCPIP_DNS_RESULT result = TCPIP_DNS_IsResolved(HOST, &address, IP_ADDRESS_TYPE_IPV4);
-    if (result != TCPIP_DNS_RES_OK) {
-        return false;
+void loggingReportNetworkState(void) {
+    if(log_socket!=INVALID_SOCKET) {
+        TCP_SOCKET_INFO socketInfo={0};
+        if(NET_PRES_SocketInfoGet(log_socket,&socketInfo)) {
+            IPV4_ADDR peer=socketInfo.remoteIPaddress.v4Add;
+            SYS_CONSOLE_PRINT("Logging connection: peer=%u.%u.%u.%u:%u TCP_state=%d tx_pending=%u rx_pending=%u negotiating=%u secure=%u SNI=%s\r\n",
+                (unsigned)peer.v[0],(unsigned)peer.v[1],(unsigned)peer.v[2],(unsigned)peer.v[3],
+                (unsigned)socketInfo.remotePort,(int)socketInfo.state,
+                (unsigned)socketInfo.txPending,(unsigned)socketInfo.rxPending,
+                (unsigned)NET_PRES_SocketIsNegotiatingEncryption(log_socket),
+                (unsigned)NET_PRES_SocketIsSecure(log_socket),HOST);
+            TCPIP_TCP_DIAGNOSTICS tcp;
+            if(TCPIP_TCP_DiagnosticsGet((TCP_SOCKET)NET_PRES_SocketGetTransportHandle(log_socket),&tcp)) {
+                SYS_CONSOLE_PRINT("Logging TCP detail: unsent=%u unacked=%u remote_window=%u retries=%u retry_timer=%u auto_timer=%u ticks=%lu retry_at=%lu auto_at=%lu tick_hz=%lu\r\n",
+                    (unsigned)tcp.unsent,(unsigned)tcp.unacknowledged,(unsigned)tcp.remoteWindow,
+                    (unsigned)tcp.retries,(unsigned)tcp.retryTimerEnabled,(unsigned)tcp.autoTimerEnabled,
+                    (unsigned long)tcp.nowTicks,(unsigned long)tcp.retryAt,(unsigned long)tcp.autoAt,
+                    (unsigned long)tcp.tickFrequency);
+            }
+        }
     }
-    
-    //SYS_CONSOLE_PRINT("DNS Resolved IPv4 Address: %d.%d.%d.%d for host '%s'\r\n",
-    //    address.v4Add.v[0], address.v4Add.v[1], address.v4Add.v[2], address.v4Add.v[3], HOST);
-    return true;
+    TCPIP_NET_HANDLE net=TCPIP_STACK_IndexToNet(0);
+    TCPIP_STACK_HEAP_HANDLE heap=TCPIP_STACK_HeapHandleGet(TCPIP_STACK_HEAP_TYPE_INTERNAL_HEAP,0);
+    TCPIP_DNS_CLIENT_INFO info={0};
+    TCPIP_DNS_RESULT result=TCPIP_DNS_ClientInfoGet(&info);
+    IPV4_ADDR ip={0},gateway={0},primary={0},secondary={0};
+    if(net!=NULL) {
+        ip.Val=TCPIP_STACK_NetAddress(net);
+        gateway.Val=TCPIP_STACK_NetAddressGateway(net);
+        primary.Val=TCPIP_STACK_NetAddressDnsPrimary(net);
+        secondary.Val=TCPIP_STACK_NetAddressDnsSecond(net);
+    }
+    SYS_CONSOLE_PRINT("Logging network: ready=%u ip=%u.%u.%u.%u gateway=%u.%u.%u.%u DNS=%u.%u.%u.%u,%u.%u.%u.%u\r\n",
+        (unsigned)(net!=NULL&&TCPIP_STACK_NetIsReady(net)),
+        (unsigned)ip.v[0],(unsigned)ip.v[1],(unsigned)ip.v[2],(unsigned)ip.v[3],
+        (unsigned)gateway.v[0],(unsigned)gateway.v[1],(unsigned)gateway.v[2],(unsigned)gateway.v[3],
+        (unsigned)primary.v[0],(unsigned)primary.v[1],(unsigned)primary.v[2],(unsigned)primary.v[3],
+        (unsigned)secondary.v[0],(unsigned)secondary.v[1],(unsigned)secondary.v[2],(unsigned)secondary.v[3]);
+    SYS_CONSOLE_PRINT("Logging DNS/heap: service=%d time_s=%lu pending=%u cache=%u/%u heap_free=%lu largest=%lu\r\n",
+        (int)result,(unsigned long)info.dnsTime,(unsigned)info.pendingEntries,
+        (unsigned)info.currentEntries,(unsigned)info.totalEntries,
+        (unsigned long)(heap!=NULL?TCPIP_STACK_HEAP_FreeSize(heap):0),
+        (unsigned long)(heap!=NULL?TCPIP_STACK_HEAP_MaxSize(heap):0));
+}
+
+int loggingDnsPoll(void) {
+    TCPIP_DNS_RESULT result = TCPIP_DNS_IsResolved(HOST, &address, IP_ADDRESS_TYPE_IPV4);
+    if (result == TCPIP_DNS_RES_OK && address.v4Add.Val == 0)
+        return TCPIP_DNS_RES_NO_IP_ENTRY;
+    return (int)result;
 }
 
 
@@ -929,6 +1003,10 @@ bool waitOnDNS ( void ) {
  * If it fails we abort the process. 
  */
 SSL_NEGOTIATION_STATES waitForSslConnection ( void ) {
+    if(log_socket==INVALID_SOCKET || !NET_PRES_SocketIsConnected(log_socket)) {
+        SYS_CONSOLE_MESSAGE("Logging TCP connection lost during TLS negotiation\r\n");
+        return SSL_SOCKET_NOT_SECURE;
+    }
     if (NET_PRES_SocketIsNegotiatingEncryption(log_socket)) {
         return SSL_BUSY_NEGOTIATING;
     }
@@ -973,6 +1051,7 @@ void closeSocket(void)
 
 bool getUpdateSettingsFromServer(void) {
     int n;char hardware[50];if(loggingTransmitBusy())return false;
+    loggingRequestKind=LOG_REQUEST_SETTINGS_GET;
     snprintf(hardware,sizeof(hardware),"%02X:%02X:%02X:%02X:%02X:%02X:%02X:%02X-W-1",eui64[0],eui64[1],eui64[2],eui64[3],eui64[4],eui64[5],eui64[6],eui64[7]);
     n=snprintf(settingsNetworkBuffer,sizeof(settingsNetworkBuffer),"GET /api/v1/settings?hardware_id=%s&type=heatpump HTTP/1.1\r\nHost: %s\r\nAccept: application/json\r\nAuthorization: Bearer %s\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n",hardware,HOST,TOKEN);
     return n>0&&(size_t)n<sizeof(settingsNetworkBuffer)&&beginLoggingRequest((size_t)n,NULL);
@@ -1015,6 +1094,20 @@ bool parse_update_settings_from_json(const char *json_str, size_t len) {
     if (cJSON_IsBool(upd)) {
         SYS_CONSOLE_PRINT("update_settings: %s\n", cJSON_IsTrue(upd) ? "true" : "false");
         bool updateSettings = cJSON_IsTrue(upd);
+        if(loggingRequestKind==LOG_REQUEST_REALTIME) {
+            const cJSON *unknown=cJSON_GetObjectItemCaseSensitive(root,"unregistered_devices"),*device;
+            if(cJSON_IsArray(unknown)&&cJSON_GetArraySize(unknown)<=(int)MAX_LOG_DEVICES) {
+                cJSON_ArrayForEach(device,unknown) {
+                    const cJSON *type=cJSON_GetObjectItemCaseSensitive(device,"type");
+                    const cJSON *id=cJSON_GetObjectItemCaseSensitive(device,"hardware_id");
+                    if(cJSON_IsString(type)&&cJSON_IsString(id)&&
+                       (!strcmp(type->valuestring,"heatpump")||!strcmp(type->valuestring,"tulip_print")))
+                        SYS_CONSOLE_PRINT("Logging accepted; unregistered %s: %.64s\r\n",type->valuestring,id->valuestring);
+                }
+            }
+            // A valid success response completes this delivery cycle, even with skipped devices.
+            realtimeIdentityActive=false;
+        }
         cJSON_Delete(root);
         return updateSettings;
     } else {
@@ -1034,11 +1127,44 @@ size_t buffer_len;
 void resetRxBuffer(void) { buffer_len=0;readBuffer[0]=0;loggingRxComplete=false;memset(&loggingResponse,0,sizeof(loggingResponse)); }
 bool loggingConnectionReusable(void) { return log_socket!=INVALID_SOCKET&&loggingRxComplete&&loggingResponse.reusable&&NET_PRES_SocketIsConnected(log_socket); }
 
-bool areUpdateSettingsAvailable(void) { if(loggingResponse.status==204&&buffer_len==0)return false;return parse_update_settings_from_json(readBuffer,buffer_len); }
+bool areUpdateSettingsAvailable(void) {
+    if(loggingResponse.status==204&&buffer_len==0) {
+        if(loggingRequestKind==LOG_REQUEST_REALTIME)realtimeIdentityActive=false;
+        return false;
+    }
+    return parse_update_settings_from_json(readBuffer,buffer_len);
+}
 
 
 
 
+static const char *loggingRequestName(void) {
+    switch(loggingRequestKind) {
+        case LOG_REQUEST_REALTIME:return "POST combined_log";
+        case LOG_REQUEST_SETTINGS_GET:return "GET settings";
+        case LOG_REQUEST_SETTINGS_POST:return "POST settings";
+        case LOG_REQUEST_PAIRING:return "POST pairing-status";
+        default:return "unknown request";
+    }
+}
+static void loggingReportHttpRejection(void) {
+    SYS_CONSOLE_PRINT("Logging HTTP failure: %u request=%s\r\n",loggingResponse.status,loggingRequestName());
+    // Only the ordinary telemetry endpoint's public message and validation keys.
+    // Do not dump response bodies, pairing material, tokens, or rejected values.
+    if(loggingRequestKind==LOG_REQUEST_REALTIME && loggingResponse.status==422) {
+        cJSON *root=cJSON_ParseWithLengthOpts(readBuffer,buffer_len,NULL,false);
+        const cJSON *message=root?cJSON_GetObjectItemCaseSensitive(root,"message"):NULL;
+        const cJSON *errors=root?cJSON_GetObjectItemCaseSensitive(root,"errors"):NULL;
+        const cJSON *field;unsigned count=0;
+        SYS_CONSOLE_PRINT("Logging rejected upload: cascade_mask=0x%04X\r\n",(unsigned)realtimeMask);
+        if(cJSON_IsString(message))SYS_CONSOLE_PRINT("Logging server message: %.160s\r\n",message->valuestring);
+        if(cJSON_IsObject(errors))cJSON_ArrayForEach(field,errors) {
+            if(count++==4)break;
+            if(field->string)SYS_CONSOLE_PRINT("Logging rejected field: %.96s\r\n",field->string);
+        }
+        cJSON_Delete(root);
+    }
+}
 bool readServerResponseDone(void) {
     int ready,count;bool eof;LOG_HTTP_RESULT result;
     if(loggingFault)return false;
@@ -1061,13 +1187,21 @@ bool readServerResponseDone(void) {
     if(result==LOG_HTTP_MORE)return false;
     buffer_len=loggingResponse.bodyLength;loggingRxComplete=true;
     if(loggingResponse.status<200||loggingResponse.status>=300) {
-        SYS_CONSOLE_PRINT("Logging HTTP failure: %u\r\n",loggingResponse.status);loggingFault=true;return false;
+        loggingReportHttpRejection();loggingFault=true;return false;
     }
     return true;
 }
 
 void processModbusSettingsFromServer (uint16_t address, uint16_t value) {
+    /* Installation settings require a complete validated server batch. */
+    if(S2_INSTALLATION_Reserved(address))return;
     switch(address) {
+        case ADDRESS_TULIP_CONNECT_HYBRID_HEATING_DELAY_MINUTES: {
+            if (value > HYBRID_HEATING_DELAY_MAX_MINUTES) return;
+            if (ReadSmartEeprom16(SEEP_ADDR_HYBRID_HEATING_DELAY_MINUTES) != value + 1)
+                WriteSmartEeprom16(SEEP_ADDR_HYBRID_HEATING_DELAY_MINUTES, value + 1);
+            break;
+        }
         /* DONE */
         case ADDRESS_SET_MODE: {
             WriteSmartEeprom16(SEEP_ADDR_HEATPUMP_MODE, value);
@@ -1334,9 +1468,11 @@ void processModbusSettingsFromServer (uint16_t address, uint16_t value) {
 
 
 int setting_count = 0;
+static bool pairingCommand;
+bool loggingPairingCommand(void){bool v=pairingCommand;pairingCommand=false;return v;}
 bool parse_modbus_settings(void)
 {
-    setting_count = 0;
+    setting_count = 0;pairingCommand=false;
     if(loggingResponse.status==204&&buffer_len==0)return false;
 
     cJSON *root = loggingParseJson(readBuffer,buffer_len);
@@ -1355,6 +1491,44 @@ bool parse_modbus_settings(void)
         return false;
     }
 
+#if !TULIP_S2_COMM_TEST_ENABLE
+    // Ignore inactive S2 commands without failing cloud logging or touching credentials.
+    if(cJSON_GetObjectItemCaseSensitive(root,"s2_pairing") || cJSON_GetObjectItemCaseSensitive(root,"s2_connection")) {
+        cJSON *pair;
+        while((pair=cJSON_GetObjectItemCaseSensitive(root,"s2_pairing"))!=NULL) {
+            cJSON *code=cJSON_GetObjectItemCaseSensitive(pair,"pairing_code");
+            if(cJSON_IsString(code)){volatile char *at=code->valuestring;size_t n=strlen(code->valuestring);while(n--)*at++=0;}
+            cJSON_DeleteItemFromObjectCaseSensitive(root,"s2_pairing");
+        }
+        while(cJSON_GetObjectItemCaseSensitive(root,"s2_connection"))
+            cJSON_DeleteItemFromObjectCaseSensitive(root,"s2_connection");
+        memset(readBuffer,0,sizeof(readBuffer));
+        SYS_CONSOLE_PRINT("S2 inactive in this release; command ignored\r\n");
+    }
+#endif
+#if TULIP_S2_COMM_TEST_ENABLE
+    const cJSON *pairingObject=cJSON_GetObjectItemCaseSensitive(root,"s2_pairing");
+    if(pairingObject){
+        const cJSON *field;unsigned count=0;
+        for(field=root->child;field;field=field->next)if(field->string&&!strcmp(field->string,"s2_pairing"))count++;
+        bool ok=count==1&&cJSON_GetArraySize(updates)==0&&!cJSON_GetObjectItemCaseSensitive(root,"s2_connection")&&APP_S2_PAIRING_Accept(pairingObject);
+        cJSON *code=cJSON_GetObjectItemCaseSensitive(pairingObject,"pairing_code");
+        if(cJSON_IsString(code)){volatile char *at=code->valuestring;size_t n=strlen(code->valuestring);while(n--)*at++=0;}
+        cJSON_Delete(root);memset(readBuffer,0,sizeof(readBuffer));buffer_len=0;
+        pairingCommand=ok;return ok;
+    }
+    const cJSON *connectionObject=cJSON_GetObjectItemCaseSensitive(root,"s2_connection");
+    if(connectionObject) {
+        const cJSON *field;unsigned count=0;
+        for(field=root->child;field;field=field->next)if(field->string&&!strcmp(field->string,"s2_connection"))count++;
+        if(count!=1||cJSON_GetArraySize(updates)!=0||!S2_CONNECTION_ApplyJson(connectionObject)) {
+            cJSON_Delete(root);loggingFault=true;buffer_len=0;return false;
+        }
+        cJSON_Delete(root);buffer_len=0;setting_count=1;
+        SYS_CONSOLE_PRINT("S2 connection configuration persisted; no secrets printed\r\n");
+        return true;
+    }
+#endif
     if (cJSON_GetArraySize(updates) == 0) {
         SYS_CONSOLE_PRINT("No settings to update\n");
         cJSON_Delete(root);
@@ -1364,6 +1538,8 @@ bool parse_modbus_settings(void)
 
     /* Validate the complete batch before applying any setting. */
     cJSON *item=NULL;
+    S2_INSTALLATION_BATCH installationBatch={0};
+    S2_INSTALLATION_VALUES installationValues;
     if(cJSON_GetArraySize(updates)>MAX_SETTINGS) {cJSON_Delete(root);loggingFault=true;return false;}
     cJSON_ArrayForEach(item,updates) {
         const cJSON *addr=cJSON_GetObjectItem(item,"modbus_address");
@@ -1374,11 +1550,24 @@ bool parse_modbus_settings(void)
         if(errno||*end||number<0||number>65535)goto invalidBatch;
         errno=0;number=strtol(value->valuestring,&end,10);
         if(errno||*end||number< -32768||number>65535)goto invalidBatch;
+        if((uint16_t)strtol(addr->valuestring,NULL,0)==ADDRESS_TULIP_CONNECT_HYBRID_HEATING_DELAY_MINUTES &&
+           (number<0 || number>HYBRID_HEATING_DELAY_MAX_MINUTES))goto invalidBatch;
+        if(S2_INSTALLATION_Reserved((uint16_t)strtol(addr->valuestring,NULL,0)) &&
+           !S2_INSTALLATION_Stage(&installationBatch,(uint16_t)strtol(addr->valuestring,NULL,0),number))goto invalidBatch;
+    }
+    if(installationBatch.seen) {
+        if(!S2_INSTALLATION_ApplyBatch(&installationBatch,&installationValues)) {
+            SYS_CONSOLE_PRINT("S2 installation configuration rejected or EEPROM commit failed\r\n");
+            goto invalidBatch;
+        }
+        SYS_CONSOLE_PRINT("S2 installation applied: litres=%u estimated_thermal_100W=%u phases=%u flags=%u enabled=%u\r\n",
+            installationValues.litres,installationValues.thermal100W,installationValues.phases,installationValues.flags,installationValues.enabled);
     }
     cJSON_ArrayForEach(item,updates) {
         const cJSON *addr=cJSON_GetObjectItem(item,"modbus_address");
         const cJSON *value=cJSON_GetObjectItem(item,"value");
-        processModbusSettingsFromServer((uint16_t)strtol(addr->valuestring,NULL,0),(uint16_t)strtol(value->valuestring,NULL,10));
+        if(!S2_INSTALLATION_Reserved((uint16_t)strtol(addr->valuestring,NULL,0)))
+            processModbusSettingsFromServer((uint16_t)strtol(addr->valuestring,NULL,0),(uint16_t)strtol(value->valuestring,NULL,10));
         setting_count++;
     }
     cJSON_Delete(root);
@@ -1466,6 +1655,10 @@ static const LOG_SETTING_SEGMENT settingSegments[]={
 {8,0,0,eep_addrs_8_bit_3,sizeof(eep_addrs_8_bit_3)/sizeof(eep_addrs_8_bit_3[0])},
 {16,0,0,eep_addrs_16_bit_3,sizeof(eep_addrs_16_bit_3)/sizeof(eep_addrs_16_bit_3[0])}
 };
+static uint16_t installationReport[S2_INSTALLATION_REPORT_WORDS];
+static uint16_t hybridReport[HYBRID_HEATING_REPORT_WORDS];
+static size_t hybridReportIndex;
+static size_t installationReportCount,installationReportIndex;
 static unsigned settingsSegment;
 static size_t settingsIndex;
 static int nextSettings(void *user,const uint8_t **data,size_t *length) {
@@ -1480,12 +1673,26 @@ static int nextSettings(void *user,const uint8_t **data,size_t *length) {
         if((size_t)n>=sizeof(loggingChunk)-at)break;
         at+=(size_t)n;settingsIndex++;
     }
+    while(settingsSegment==sizeof(settingSegments)/sizeof(settingSegments[0]) && installationReportIndex<installationReportCount) {
+        int n=snprintf(loggingChunk+at,sizeof(loggingChunk)-at,"%u,",installationReport[installationReportIndex]);
+        if(n<0)return -1;
+        if((size_t)n>=sizeof(loggingChunk)-at)break;
+        at+=(size_t)n;installationReportIndex++;
+    }
+    while(settingsSegment==sizeof(settingSegments)/sizeof(settingSegments[0]) &&
+          installationReportIndex==installationReportCount && hybridReportIndex<HYBRID_HEATING_REPORT_WORDS) {
+        int n=snprintf(loggingChunk+at,sizeof(loggingChunk)-at,"%u,",hybridReport[hybridReportIndex]);
+        if(n<0)return -1;
+        if((size_t)n>=sizeof(loggingChunk)-at)break;
+        at+=(size_t)n;hybridReportIndex++;
+    }
     if(!at&&settingsSegment<sizeof(settingSegments)/sizeof(settingSegments[0]))return -1;
     *data=(const uint8_t*)loggingChunk;*length=at;return at?1:0;
 }
 bool sendUpdatedSettingsList(void) {
     int n;char hardware[50];
     if(loggingTransmitBusy())return false;
+    loggingRequestKind=LOG_REQUEST_SETTINGS_POST;
     snprintf(hardware,sizeof(hardware),"%02X:%02X:%02X:%02X:%02X:%02X:%02X:%02X-W-1",eui64[0],eui64[1],eui64[2],eui64[3],eui64[4],eui64[5],eui64[6],eui64[7]);
     n=snprintf(settingsNetworkBuffer,sizeof(settingsNetworkBuffer),"POST /api/v1/settings?hardware_id=%s&type=heatpump HTTP/1.1\r\nHost: %s\r\nAccept: application/json\r\nAuthorization: Bearer %s\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n",hardware,HOST,TOKEN);
     {
@@ -1494,6 +1701,10 @@ bool sendUpdatedSettingsList(void) {
         if(ReadSmartEeprom8(SEEP_ADDR_SILENT_MODE)!=silent)WriteSmartEeprom8(SEEP_ADDR_SILENT_MODE,silent);
         if(ReadSmartEeprom8(SEEP_ADDR_BOOST_MODE)!=boost)WriteSmartEeprom8(SEEP_ADDR_BOOST_MODE,boost);
     }
+    installationReportCount=S2_INSTALLATION_Report(installationReport)?S2_INSTALLATION_REPORT_WORDS:0u;installationReportIndex=0;
+    hybridReport[0]=HYBRID_HEATING_REPORT_MAGIC;hybridReport[1]=1;hybridReport[2]=HYBRID_HEATING_REPORT_WORDS;
+    hybridReport[3]=HYBRID_HEATING_DecodeDelay(ReadSmartEeprom16(SEEP_ADDR_HYBRID_HEATING_DELAY_MINUTES));
+    hybridReportIndex=0;
     settingsSegment=0;settingsIndex=0;
     return n>0&&(size_t)n<sizeof(settingsNetworkBuffer)&&beginLoggingRequest((size_t)n,nextSettings);
 }
@@ -1501,3 +1712,20 @@ bool sendUpdatedSettingsList(void) {
 
 
 bool readServerResponseUpdatedSettingsDone(void) { return readServerResponseDone(); }
+
+static bool pairingProduced;
+static uint32_t pairingSnapshot;
+static size_t pairingLength;
+static int nextPairingStatus(void *user,const uint8_t **data,size_t *length){
+ (void)user;if(pairingProduced){*length=0;return 0;}
+ pairingProduced=true;*data=(const uint8_t*)devObjSendBuffer;*length=pairingLength;return 1;
+}
+bool sendS2PairingStatus(void){
+ char hardware[40];int n;if(loggingTransmitBusy())return false;
+ loggingRequestKind=LOG_REQUEST_PAIRING;
+ pairingLength=APP_S2_PAIRING_Status(devObjSendBuffer,2048,&pairingSnapshot);if(!pairingLength)return false;
+ snprintf(hardware,sizeof(hardware),"%02X:%02X:%02X:%02X:%02X:%02X:%02X:%02X",eui64[0],eui64[1],eui64[2],eui64[3],eui64[4],eui64[5],eui64[6],eui64[7]);
+ n=snprintf(settingsNetworkBuffer,sizeof(settingsNetworkBuffer),"POST /api/v1/s2/pairing-status?hardware_id=%s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",hardware,HOST,TOKEN);
+ pairingProduced=false;return n>0&&(size_t)n<sizeof(settingsNetworkBuffer)&&beginLoggingRequest((size_t)n,nextPairingStatus);
+}
+bool readS2PairingStatusDone(void){if(!readServerResponseDone())return false;if(loggingResponse.status!=204){loggingFault=true;return false;}APP_S2_PAIRING_StatusAck(pairingSnapshot);return true;}

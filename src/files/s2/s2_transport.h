@@ -10,6 +10,8 @@ extern "C" {
 #define S2_TRANSPORT_UPGRADE_TIMEOUT_MS 10000u
 #define S2_TRANSPORT_DRAIN_TIMEOUT_MS 2000u
 #define S2_TRANSPORT_WRITE_TIMEOUT_MS 10000u
+#define S2_TRANSPORT_PING_INTERVAL_MS 30000u
+#define S2_TRANSPORT_PONG_TIMEOUT_MS 15000u
 
 typedef enum {
     S2_TRANSPORT_IDLE = 0,
@@ -42,6 +44,13 @@ typedef struct {
     S2_TRANSPORT_STATE state;
     bool initialized, backendOwned, drainTimerActive, writeTimerActive;
     uint32_t phaseStarted, writeProgress;
+    /* Per-connection counters retained after failure until the next Start. */
+    uint32_t pingsSent, pongsMatched;
+    uint32_t heartbeatInterval, heartbeatTimeout, heartbeatAt, heartbeatNow;
+    uint32_t pingQueuedAt;
+    size_t pingBytesRemaining;
+    uint8_t pingPayload[8];
+    bool pingQueued, awaitingPong, heartbeatTimedOut;
     size_t queueOffset, queueLength, headerLength;
     uint8_t queue[S2_TRANSPORT_QUEUE_SIZE];
     char headers[S2_WS_HEADERS_MAX];
@@ -51,6 +60,9 @@ typedef struct {
 /* One caller-owned static context per connection. No global instance/heap.
  * Main-loop only, non-reentrant. Initialize once before first use. */
 bool S2_TRANSPORT_Initialize(S2_TRANSPORT *transport, const S2_TRANSPORT_PLATFORM *platform);
+/* Configure while stopped. Both zero disables probing; otherwise both must be
+ * nonzero and <= INT32_MAX. Defaults: 30-second interval, 15-second reply limit. */
+bool S2_TRANSPORT_SetHeartbeat(S2_TRANSPORT *transport, uint32_t intervalMs, uint32_t timeoutMs);
 /* Takes ownership of a NEW TLS backend connection even if verification fails.
  * Pairing/session initiation must already have supplied the commToken and URL.
  * No socket is opened here. Active transports reject Start without side effects. */

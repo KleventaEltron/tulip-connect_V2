@@ -397,6 +397,7 @@
       <logicalFolder name="files" displayName="files" projectFiles="true">
         <logicalFolder name="f1" displayName="activeModes" projectFiles="true">
           <itemPath>../src/files/heating_mode.h</itemPath>
+          <itemPath>../src/files/hybrid_heating.h</itemPath>
           <itemPath>../src/files/hot_water_mode.h</itemPath>
           <itemPath>../src/files/cooling_mode.h</itemPath>
           <itemPath>../src/files/floor_heating_mode.h</itemPath>
@@ -428,6 +429,15 @@
           <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_comm_test_config.h</itemPath>
           <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_comm_test_local.h</itemPath>
           <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_limits.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_power.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_frbc.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_installation.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_installation_same54.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_connection.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/trust/s2_public_roots.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_pair_receipt.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_pairing.h</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_connection_same54.h</itemPath>
         </logicalFolder>
         <itemPath>../src/files/alarms.h</itemPath>
         <itemPath>../src/files/delay.h</itemPath>
@@ -767,6 +777,7 @@
       <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_tasks.h</itemPath>
       <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_session_tasks.h</itemPath>
       <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_comm_test.h</itemPath>
+      <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_pairing_tasks.h</itemPath>
     </logicalFolder>
     <logicalFolder name="ExternalFiles"
                    displayName="Important Files"
@@ -1028,6 +1039,7 @@
       <logicalFolder name="files" displayName="files" projectFiles="true">
         <logicalFolder name="f1" displayName="activeModes" projectFiles="true">
           <itemPath>../src/files/heating_mode.c</itemPath>
+          <itemPath>../src/files/hybrid_heating.c</itemPath>
           <itemPath>../src/files/hot_water_mode.c</itemPath>
           <itemPath>../src/files/cooling_mode.c</itemPath>
           <itemPath>../src/files/floor_heating_mode.c</itemPath>
@@ -1055,6 +1067,14 @@
           <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_token_store.c</itemPath>
           <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_token_store_same54.c</itemPath>
           <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_test_messages.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_power.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_frbc.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_installation.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_installation_same54.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_connection.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_pair_receipt.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_pairing.c</itemPath>
+          <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/files/s2/s2_connection_same54.c</itemPath>
         </logicalFolder>
         <itemPath>../src/files/alarms.c</itemPath>
         <itemPath>../src/files/delay.c</itemPath>
@@ -1220,6 +1240,7 @@
       <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_tasks.c</itemPath>
       <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_session_tasks.c</itemPath>
       <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_comm_test.c</itemPath>
+      <itemPath>//kleventa-fs/RedirectedFolders/beerten/Mijn documenten/PROJECTEN/TULIP/MAIN/Tulip-Connect-V2/tulip-connect_V2/src/app_s2_pairing_tasks.c</itemPath>
     </logicalFolder>
   </logicalFolder>
   <sourceRootList>
@@ -1443,7 +1464,8 @@
         <property key="oXC16ld-stackguard" value="16"/>
         <property key="oXC32ld-extra-opts" value=""/>
         <property key="optimization-level" value=""/>
-        <property key="preprocessor-macros" value="ROM_LENGTH=0x100000;ROM_ORIGIN=0x0"/>
+        <property key="preprocessor-macros"
+                  value="ROM_LENGTH=0xA0000;ROM_ORIGIN=0x60000"/>
         <property key="remove-unused-sections" value="true"/>
         <property key="report-memory-usage" value="false"/>
         <property key="serial-length" value=""/>
@@ -1860,7 +1882,8 @@
         <property key="oXC16ld-stackguard" value="16"/>
         <property key="oXC32ld-extra-opts" value=""/>
         <property key="optimization-level" value=""/>
-        <property key="preprocessor-macros" value="ROM_LENGTH=0x0;ROM_ORIGIN=0x60000"/>
+        <property key="preprocessor-macros"
+                  value="ROM_LENGTH=0xA0000;ROM_ORIGIN=0x60000"/>
         <property key="remove-unused-sections" value="true"/>
         <property key="report-memory-usage" value="false"/>
         <property key="serial-length" value=""/>

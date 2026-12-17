@@ -43,7 +43,7 @@ static bool randomBytes(void *user, uint8_t *out, size_t length)
 {
     (void)user;
     if (length == 16) memcpy(out, "the sample nonce", 16);
-    else { assert(length == 4); memset(out, 0x55, 4); }
+    else { assert(length == 4 || length == 8); memset(out, 0x55, length); }
     return true;
 }
 static bool sha1(void *user, const uint8_t *data, size_t length, uint8_t out[20])
@@ -83,6 +83,53 @@ static void openConnection(void)
 }
 int main(void)
 {
+    /* Probe payload correlation; unrelated Pong cannot keep a dead peer alive. */
+    openConnection();
+    S2_TRANSPORT_Tasks(&transport,true,30001);
+    assert(transport.pingQueued && !transport.awaitingPong);
+    writeChunk = 1;
+    for (uint32_t n = 30002; n < 30016; n++) S2_TRANSPORT_Tasks(&transport,true,n);
+    assert(transport.awaitingPong && transport.pingsSent == 1);
+    inputOffset = 0; inputLength = 10; input[0] = 0x8a; input[1] = 8;
+    memset(input+2, 0x54, 8);
+    S2_TRANSPORT_Tasks(&transport,true,30017);
+    assert(transport.awaitingPong && transport.pongsMatched == 0);
+    /* Matching and unsolicited Pongs coalesced into one TLS read. */
+    inputOffset = 0; memset(input+2, 0x55, 8);
+    memcpy(input+10,input,10); memset(input+12,0x54,8); inputLength=20;
+    S2_TRANSPORT_Tasks(&transport,true,45015);
+    assert(!transport.awaitingPong && transport.pongsMatched == 1);
+    inputLength = inputOffset = 0;
+    S2_TRANSPORT_Tasks(&transport,true,75015);
+    writeChunk = 512;
+    S2_TRANSPORT_Tasks(&transport,true,75016);
+    S2_TRANSPORT_Tasks(&transport,true,90016);
+    assert(transport.state == S2_TRANSPORT_FAILED && transport.heartbeatTimedOut && closes == 1);
+    openConnection();
+    S2_TRANSPORT_Tasks(&transport,true,30001);
+    blockWrite = true;
+    S2_TRANSPORT_Tasks(&transport,true,30002);
+    assert(!transport.awaitingPong);
+    S2_TRANSPORT_Tasks(&transport,true,40001);
+    assert(transport.state == S2_TRANSPORT_FAILED && closes == 1);
+    /* Disabled/configurable probes and unsigned timer wrap. */
+    initialize();
+    assert(!S2_TRANSPORT_SetHeartbeat(&transport,0,1));
+    assert(!S2_TRANSPORT_SetHeartbeat(&transport,0x80000000u,1));
+    assert(S2_TRANSPORT_SetHeartbeat(&transport,0,0));
+    start(0); S2_TRANSPORT_Tasks(&transport,true,1);
+    S2_TRANSPORT_Tasks(&transport,true,100000);
+    assert(!transport.pingQueued && transport.state == S2_TRANSPORT_OPEN);
+    assert(!S2_TRANSPORT_SetHeartbeat(&transport,10,5));
+    S2_TRANSPORT_Stop(&transport);
+    assert(S2_TRANSPORT_SetHeartbeat(&transport,10,5));
+    inputOffset = 0; start(UINT32_MAX-20u);
+    S2_TRANSPORT_Tasks(&transport,true,UINT32_MAX-19u);
+    S2_TRANSPORT_Tasks(&transport,true,UINT32_MAX-9u);
+    S2_TRANSPORT_Tasks(&transport,true,UINT32_MAX-8u);
+    assert(transport.awaitingPong);
+    S2_TRANSPORT_Tasks(&transport,true,1);
+    assert(transport.heartbeatTimedOut && transport.state == S2_TRANSPORT_FAILED);
     /* No backend before Start, and no unauthenticated bytes sent on bad trust. */
     initialize(); S2_TRANSPORT_Tasks(&transport,true,100); assert(writes == 0 && reads == 0);
     trusted = false;

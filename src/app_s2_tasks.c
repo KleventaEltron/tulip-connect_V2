@@ -94,17 +94,19 @@ bool APP_S2_ProvideSession(const APP_S2_SESSION *s)
     if (s->ipv4 == 0 || s->port == 0 || !visible(s->hostname,S2_TLS_HOST_MAX) ||
         !visible(s->path,APP_S2_PATH_MAX) || s->path[0] != '/' || strchr(s->path,'#') != NULL ||
         !visible(s->commToken,APP_S2_TOKEN_MAX) || s->caDer == NULL ||
-        s->caLength == 0 || s->caLength > sizeof(w->ca) ||
+        s->trustMode>2 || (s->trustMode==1&&s->caLength<32) || s->caLength == 0 || s->caLength > sizeof(w->ca) ||
         s->lifetimeMs == 0 || s->lifetimeMs > INT32_MAX) return false;
+    if(s->leafFingerprint)memcpy(w->expectedLeaf,s->leafFingerprint,32);else memset(w->expectedLeaf,0,32);
     memcpy(w->hostname,s->hostname,strlen(s->hostname)+1);
     memcpy(w->path,s->path,strlen(s->path)+1);
     memcpy(w->token,s->commToken,strlen(s->commToken)+1);
-    memmove(w->ca,s->caDer,s->caLength);w->caLength=s->caLength;
+    memmove(w->ca,s->caDer,s->caLength);w->caLength=s->caLength;w->trustMode=s->trustMode;
     w->ipv4=s->ipv4;w->port=s->port;w->issuedAt=nowMs;w->lifetimeMs=s->lifetimeMs;
     (void)snprintf(w->authority,sizeof(w->authority),"%s:%u",w->hostname,(unsigned)w->port);
     pending = true;
     status.error = APP_S2_ERROR_NONE;
     status.tlsError = S2_TLS_ERROR_NONE;status.wolfError=0;
+    status.heartbeatTimedOut = false;
     return true;
 }
 
@@ -188,8 +190,7 @@ void APP_S2_Tasks(void)
             pending = false;
             active = true;
             status.attempts++;
-            if (!S2_TLS_Start(&w->tls, w->ipv4, w->port, w->hostname,
-                    w->ca, w->caLength, now)) goto tlsFailure;
+            if (!(w->trustMode==1?S2_TLS_StartPinned(&w->tls,w->ipv4,w->port,w->hostname,w->ca,now):w->trustMode==2?S2_TLS_StartPublic(&w->tls,w->ipv4,w->port,w->hostname,now):S2_TLS_Start(&w->tls,w->ipv4,w->port,w->hostname,w->ca,w->caLength,now))) goto tlsFailure;
             status.state = APP_S2_TLS_CONNECTING;
         }
         /* Preserve immediate progress within the same task call. */
@@ -205,6 +206,9 @@ void APP_S2_Tasks(void)
 
                 case S2_TLS_VERIFIED:
                 {
+                    unsigned nonzero=0,diff=0;
+                    for(unsigned i=0;i<32;i++){nonzero|=w->expectedLeaf[i];diff|=w->expectedLeaf[i]^w->tls.leafFingerprint[i];}
+                    if(nonzero&&diff)goto tlsFailure;
                     bool started = S2_TRANSPORT_Start(&w->transport, w->authority,
                         w->path, w->token, now);
                     memset(w->token, 0, sizeof(w->token));
@@ -289,6 +293,7 @@ tlsFailure:
     return;
 
 transportFailure:
+    status.heartbeatTimedOut = w->transport.heartbeatTimedOut;
     status.tlsError = w->tls.error;
     status.wolfError = w->tls.wolfError;
     abortConnection();

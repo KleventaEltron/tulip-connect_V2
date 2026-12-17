@@ -1,6 +1,8 @@
 #include "s2_tls.h"
 #include "definitions.h"
 #include "wolfssl/ssl.h"
+#include "wolfssl/wolfcrypt/asn.h"
+#include "../../tests/s2_connection/test_hash.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +18,8 @@ static unsigned ctxCount, sslCount, socketCount, libraryCount, closes;
 static int failure, handshakeResult, lastError, writeResult, readResult;
 static long verifyResult;
 static int verifyMode;
+static VerifyCallback verifyCallback;static void *certUser;static bool badRootSignature,changedLeaf;
+static const byte testLeaf[]={9,8,7},testRoot[]={1,2,3};
 static bool hostnameSet, sniSet;
 static void *readUser, *writeUser;
 static CallbackIORecv receiveCallback;
@@ -43,10 +47,10 @@ WOLFSSL_METHOD *wolfTLSv1_2_client_method(void) { return &method; }
 WOLFSSL_CTX *wolfSSL_CTX_new(WOLFSSL_METHOD *m)
 { assert(m==&method); if(failure==2)return NULL;ctxCount++;return &context; }
 void wolfSSL_CTX_free(WOLFSSL_CTX *c) { assert(c==&context && ctxCount==1);ctxCount--; }
-void wolfSSL_CTX_set_verify(WOLFSSL_CTX *c,int mode,void *callback)
-{ assert(c==&context && mode==SSL_VERIFY_PEER && callback==NULL);verifyMode=mode; }
+void wolfSSL_CTX_set_verify(WOLFSSL_CTX *c,int mode,VerifyCallback callback)
+{ assert(c==&context && mode==SSL_VERIFY_PEER);verifyMode=mode;verifyCallback=callback; }
 int wolfSSL_CTX_load_verify_buffer(WOLFSSL_CTX *c,const unsigned char *data,long length,int format)
-{ assert(c==&context && data==ca && length==3 && format==SSL_FILETYPE_ASN1);return failure==3?-1:1; }
+{ assert(c==&context && length>=3 && data!=NULL && format==SSL_FILETYPE_ASN1);return failure==3?-1:1; }
 void wolfSSL_SetIORecv(WOLFSSL_CTX *c,CallbackIORecv callback) { assert(c==&context);receiveCallback=callback; }
 void wolfSSL_SetIOSend(WOLFSSL_CTX *c,CallbackIOSend callback) { assert(c==&context);sendCallback=callback; }
 WOLFSSL *wolfSSL_new(WOLFSSL_CTX *c) { assert(c==&context);if(failure==4)return NULL;sslCount++;return &session; }
@@ -70,7 +74,7 @@ uint16_t TCPIP_TCP_ArrayGet(int socket,uint8_t *out,uint16_t length)
 uint16_t TCPIP_TCP_ArrayPut(int socket,const uint8_t *data,uint16_t length)
 { assert(socket==3 && data!=NULL && length<=tcpWriteReady);return length; }
 int wolfSSL_connect(WOLFSSL *s)
-{ assert(s==&session && verifyMode==SSL_VERIFY_PEER && hostnameSet && sniSet && readUser==&tls && writeUser==&tls);return handshakeResult; }
+{ assert(s==&session && verifyMode==SSL_VERIFY_PEER && hostnameSet && sniSet && readUser==&tls && writeUser==&tls);if(verifyCallback&&handshakeResult==1){WOLFSSL_BUFFER_INFO certs[2]={{testLeaf,3},{testRoot,3}};WOLFSSL_X509_STORE_CTX store={certUser,certs,2};assert(verifyCallback(0,&store)==1);}return handshakeResult; }
 long wolfSSL_get_verify_result(const WOLFSSL *s) { assert(s==&session);return verifyResult; }
 int wolfSSL_get_error(WOLFSSL *s,int result) { assert(s==&session);(void)result;return lastError; }
 int wolfSSL_write(WOLFSSL *s,const void *data,int length)
@@ -189,6 +193,45 @@ int main(void)
     S2_TRANSPORT_Tasks(&transport,true,2);
     assert(S2_TRANSPORT_GetState(&transport)==S2_TRANSPORT_OPEN);
     network=false;S2_TRANSPORT_Tasks(&transport,false,3);assert(closes==1);checkReleased();
+    /* Pairing policy uses two handshakes: capture carries no HTTP data,
+     * then strict verification, followed by explicit HMAC root authentication. */
+    initialize();connected=true;handshakeResult=1;
+    assert(S2_TLS_StartPairing(&tls,0x01020304,443,"cem.local",0));
+    for(unsigned i=0;i<5;i++)S2_TLS_Tasks(&tls,i);
+    assert(tls.state==S2_TLS_VERIFIED&&tls.provisional&&!tls.captureOnly);
+    uint8_t pin[32],wrong[32]={1};assert(testHash(testRoot,3,pin));
+    assert(!S2_TLS_AuthenticateRoot(&tls,wrong));
+    assert(S2_TLS_AuthenticateRoot(&tls,pin)&&!tls.provisional);S2_TLS_Close(&tls);checkReleased();
+    initialize();connected=true;handshakeResult=1;
+    assert(S2_TLS_StartPinned(&tls,0x01020304,443,"cem.local",wrong,0));
+    for(unsigned i=0;i<5;i++)S2_TLS_Tasks(&tls,i);
+    assert(tls.state==S2_TLS_FAILED&&tls.error==S2_TLS_ERROR_TRUST);checkReleased();
+    initialize();connected=true;handshakeResult=1;badRootSignature=true;
+    assert(S2_TLS_StartPairing(&tls,0x01020304,443,"cem.local",0));
+    for(unsigned i=0;i<5;i++)S2_TLS_Tasks(&tls,i);
+    assert(tls.state==S2_TLS_FAILED&&tls.error==S2_TLS_ERROR_TRUST);checkReleased();badRootSignature=false;
+    initialize();connected=true;handshakeResult=1;changedLeaf=true;
+    assert(S2_TLS_StartPinned(&tls,0x01020304,443,"cem.local",pin,0));
+    for(unsigned i=0;i<5;i++)S2_TLS_Tasks(&tls,i);
+    assert(tls.state==S2_TLS_FAILED&&tls.error==S2_TLS_ERROR_TRUST);checkReleased();changedLeaf=false;
     printf("Dedicated TLS verification gates, independent ownership, partial I/O and cleanup tests passed. Context: %zu bytes.\n",sizeof(tls));
     return 0;
 }
+
+static WOLFSSL_CERT_MANAGER manager;
+static WOLFSSL_X509 peer;
+WOLFSSL_CERT_MANAGER *wolfSSL_CTX_GetCertManager(WOLFSSL_CTX *c){assert(c==&context);return &manager;}
+void wolfSSL_CertManagerSetVerify(WOLFSSL_CERT_MANAGER *m,VerifyCallback cb){assert(m==&manager&&cb==NULL);}
+int wolfSSL_CertManagerVerifyBuffer(WOLFSSL_CERT_MANAGER *m,const byte *p,long n,int f){assert(m==&manager&&p&&n==3&&f==SSL_FILETYPE_ASN1);return badRootSignature?-1:1;}
+void wolfSSL_SetCertCbCtx(WOLFSSL *s,void *u){assert(s==&session);certUser=u;}
+WOLFSSL_X509 *wolfSSL_get_peer_certificate(WOLFSSL *s){assert(s==&session);return &peer;}
+const byte *wolfSSL_X509_get_der(WOLFSSL_X509 *p,int *n){assert(p==&peer);*n=3;return changedLeaf?testRoot:testLeaf;}
+int wc_Sha256Hash(const byte *p,word32 n,byte *out){return testHash(p,n,out)?0:-1;}
+void wc_InitDecodedCert(DecodedCert *c,const byte *p,word32 n,void *u){(void)p;(void)n;(void)u;c->selfSigned=c->isCA=1;}
+int wc_ParseCert(DecodedCert *c,int type,int verify,void *m){assert(c&&type==CERT_TYPE&&verify==VERIFY&&m==&manager);return badRootSignature?-1:0;}
+void wc_FreeDecodedCert(DecodedCert *c){(void)c;}
+void wolfSSL_X509_free(WOLFSSL_X509 *p){assert(p==&peer);}
+
+int wolfSSL_CTX_SetMinRsaKey_Sz(WOLFSSL_CTX *c,short bits){assert(c==&context&&bits==2048);return 1;}
+int wolfSSL_CTX_SetMinEccKey_Sz(WOLFSSL_CTX *c,short bits){assert(c==&context&&bits==256);return 1;}
+int wolfSSL_CTX_set_cipher_list(WOLFSSL_CTX *c,const char *s){assert(c==&context&&strstr(s,"GCM"));return 1;}

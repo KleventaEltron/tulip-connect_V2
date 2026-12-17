@@ -13,6 +13,8 @@ extern const size_t TCPIP_STACK_MODULE_CONFIG_TBL_SIZE;
 static NETWORK_MANAGER_DOWN_CALLBACK clients[MAX_CLIENTS];
 static uint8_t hardwareEui[8];
 static bool macAvailable, retryWaiting;
+static bool recoveryPending, recoveryUsed;
+static uint64_t lastRecovery;
 static uint64_t retrySince, phaseSince;
 static NETWORK_MANAGER_STATE timedPhase;
 
@@ -89,6 +91,7 @@ static void publishStatus(NETWORK_MANAGER_STATE state, uint32_t address)
         if (status.state == NETWORK_MANAGER_READY &&
             (state != NETWORK_MANAGER_READY || status.ipv4Address != address))
             notifyClients();
+        if(state != NETWORK_MANAGER_READY || status.ipv4Address != address) recoveryPending = false;
         status.state = state;
         status.ipv4Address = address;
         status.revision++;
@@ -104,6 +107,8 @@ void NETWORK_MANAGER_Initialize(void)
     memset(clients, 0, sizeof(clients));
     macAvailable = false;
     retryWaiting = false;
+    recoveryPending = recoveryUsed = false;
+    lastRecovery = 0;
     timedPhase = NETWORK_MANAGER_NOT_INITIALIZED;
     initialized = true;
 }
@@ -127,8 +132,22 @@ bool NETWORK_MANAGER_RegisterDownCallback(NETWORK_MANAGER_DOWN_CALLBACK callback
     return false;
 }
 
+bool NETWORK_MANAGER_RequestRecovery(void)
+{
+    if(!initialized || status.state != NETWORK_MANAGER_READY ||
+        sysObj.tcpip == SYS_MODULE_OBJ_INVALID || recoveryPending ||
+        SYS_TIME_FrequencyGet() == 0 ||
+        (recoveryUsed && !elapsed(lastRecovery, NETWORK_MANAGER_RECOVERY_COOLDOWN_MS)))
+        return false;
+    recoveryPending = true;
+    return true;
+}
+
 static void recoverStack(void)
 {
+    recoveryPending = false;
+    recoveryUsed = true;
+    lastRecovery = SYS_TIME_Counter64Get();
     /* Clients close presentation sockets while the stack still exists. */
     if (status.state != NETWORK_MANAGER_READY) notifyClients();
     publishStatus(NETWORK_MANAGER_STACK_UNAVAILABLE, 0);
@@ -232,6 +251,10 @@ void NETWORK_MANAGER_Tasks(void)
 
     timedPhase = NETWORK_MANAGER_NOT_INITIALIZED;
     publishStatus(NETWORK_MANAGER_READY, address);
+    if(recoveryPending) {
+        SYS_CONSOLE_PRINT("Network recovery: restarting shared TCP/IP stack after persistent client failure\r\n");
+        recoverStack();
+    }
 }
 
 NETWORK_MANAGER_STATUS NETWORK_MANAGER_GetStatus(void)

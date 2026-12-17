@@ -109,7 +109,7 @@ void S2_TRANSPORT_Stop(S2_TRANSPORT *t) { t->state=S2_TRANSPORT_IDLE; }
 S2_WS_RESULT S2_TRANSPORT_SendText(S2_TRANSPORT *t,const char *p,size_t n) { (void)t;(void)p;(void)n;return S2_WS_OK; }
 static void step(void) { APP_S2_SESSION_Tasks();APP_S2_Tasks();now++; }
 static APP_S2_SESSION_CONFIG config(void) {
-    APP_S2_SESSION_CONFIG c={"https://cem.example/connection/v1","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",ca,sizeof(ca),&diskStore,NULL,text,0};return c;
+    APP_S2_SESSION_CONFIG c={"https://cem.example/connection/v1","11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222222222222",ca,sizeof(ca),0,&diskStore,NULL,text,0};return c;
 }
 static void setup(bool two) {
     APP_S2_SESSION_CONFIG c;S2_SESSION_TOKENS tokens={0};uint8_t binding[32]={1};
@@ -166,12 +166,15 @@ int main(int argc,char **argv) {
     now+=5000;connected();saved(alternate,1);assert(APP_S2_SESSION_GetStatus().attempts==2);
     setup(false);dnsPending=true;until(APP_S2_SESSION_DNS);now+=APP_S2_SESSION_DNS_MS;step();assert(APP_S2_SESSION_GetStatus().state==APP_S2_SESSION_RETRY_WAIT);
     setup(false);dnsStart=TCPIP_DNS_RES_NO_SERVICE;
-    for(i=1;i<=APP_S2_SESSION_MAX_FAILURES;i++) {
-        until(i==APP_S2_SESSION_MAX_FAILURES?APP_S2_SESSION_BLOCKED:APP_S2_SESSION_RETRY_WAIT);
+    for(i=1;i<=40;i++) {
+        until(APP_S2_SESSION_RETRY_WAIT);
         assert(APP_S2_SESSION_GetStatus().consecutiveFailures==i);
-        if(i<APP_S2_SESSION_MAX_FAILURES) {assert(APP_S2_SESSION_GetStatus().retryDelayMs==(5000u<<(i-1)));now+=APP_S2_SESSION_GetStatus().retryDelayMs;step();}
+        assert(APP_S2_SESSION_GetStatus().retryDelayMs==(i>=5?60000u:(5000u<<(i-1))));
+        now+=APP_S2_SESSION_GetStatus().retryDelayMs;step();
     }
-    assert(dnsQueries==APP_S2_SESSION_MAX_FAILURES);
+    assert(dnsQueries==40);dnsStart=TCPIP_DNS_RES_OK;connected();
+    assert(APP_S2_SESSION_GetStatus().consecutiveFailures==0);
+    APP_S2_SESSION_Stop();unsigned stoppedStarts=starts;now+=600000;step();assert(starts==stoppedStarts);
     setup(false);until(APP_S2_SESSION_HTTP);network=false;
     for(i=0;i<registrations;i++)callbacks[i]();
     assert(work.httpsTls.state==S2_TLS_IDLE&&APP_S2_GetStatus().state==APP_S2_WAIT_SESSION);
@@ -191,6 +194,9 @@ int main(int argc,char **argv) {
       assert(S2_SESSION_Configuration("https://cem.example:8443/api/v1/",c.clientNodeId,c.serverNodeId,host,&port)&&port==8443);
       assert(!S2_SESSION_Configuration("https://cem.example/api/v2",c.clientNodeId,c.serverNodeId,host,&port)&&!host[0]&&!port);
     }
-    puts("Session coordinator: actual HTTPS/session/journal flow, close/reconnect, auth fallback, uncertain rotation recovery, retry limits, expiry, network teardown and disabled startup passed.");
+    puts("Session coordinator: actual HTTPS/session/journal flow, close/reconnect, auth fallback, uncertain rotation recovery, unlimited capped retries, expiry, network teardown and disabled startup passed.");
     printf("Coordinator workspace: %zu bytes (includes existing WebSocket workspace).\n",sizeof(work));return 0;
 }
+
+bool S2_TLS_StartPinned(S2_TLS *t,uint32_t ip,uint16_t port,const char *host,const uint8_t root[32],uint32_t now){(void)root;return S2_TLS_Start(t,ip,port,host,ca,sizeof(ca),now);}
+bool S2_TLS_StartPublic(S2_TLS *t,uint32_t ip,uint16_t port,const char *host,uint32_t now){return S2_TLS_Start(t,ip,port,host,ca,sizeof(ca),now);}

@@ -30,6 +30,7 @@
 #include "app_s2_tasks.h"
 #include "app_s2_session_tasks.h"
 #include "app_s2_comm_test.h"
+#include "files/s2/s2_comm_test_config.h"
 
 #include "files\delay.h"
 
@@ -76,9 +77,11 @@ int main ( void )
     /* Initialize all modules */
     SYS_Initialize ( NULL );
     NETWORK_MANAGER_Initialize();
+#if TULIP_S2_COMM_TEST_ENABLE
     APP_S2_Initialize();
     APP_S2_SESSION_Initialize();
     APP_S2_COMM_TEST_Initialize();
+#endif
     
     NVIC_INT_Disable();
     initComplete();
@@ -89,9 +92,12 @@ int main ( void )
         /* Maintain state machines of all polled MPLAB Harmony modules. */
         SYS_Tasks ( );
         NETWORK_MANAGER_Tasks();
+#if TULIP_S2_COMM_TEST_ENABLE
+        APP_S2_COMM_TEST_ApplyEnablePolicy();
         APP_S2_SESSION_Tasks();
         APP_S2_Tasks();
         APP_S2_COMM_TEST_Tasks();
+#endif
         
         // Watchdog clear
         WDT_Clear();

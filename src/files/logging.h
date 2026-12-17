@@ -8,6 +8,9 @@
 extern "C" {
 #endif
 
+bool loggingPairingCommand(void);
+bool sendS2PairingStatus(void);
+bool readS2PairingStatusDone(void);
 #define GET_PATH    "api/v1/heatpump/log"
 #define POST_PATH   "api/v1/combined_log"
 #define PORT 443         
@@ -126,7 +129,10 @@ bool readNetworkBufferHeaderSslResponse( void );
 bool readNetworkBufferBodySslResponse( void );
 bool startSocketConnection( void );
 SSL_NEGOTIATION_STATES waitForConnection ( void );
-bool waitOnDNS( void );
+/* Harmony DNS result: pending, success with usable IPv4, or terminal error. */
+int loggingDnsPoll(void);
+/* Read-only network/heap/DNS snapshot, main-loop failure path only. */
+void loggingReportNetworkState(void);
 SSL_NEGOTIATION_STATES waitForSslConnection ( void );
 SSL_SOCKET_STATES socketReady( void );
 void closeSocket( void );

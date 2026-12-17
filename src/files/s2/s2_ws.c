@@ -242,8 +242,14 @@ S2_WS_RESULT S2_WS_SendText(S2_WS *ws, const char *text, size_t length)
 
 S2_WS_RESULT S2_WS_Ping(S2_WS *ws)
 {
+    return S2_WS_PingPayload(ws, NULL, 0);
+}
+
+S2_WS_RESULT S2_WS_PingPayload(S2_WS *ws, const uint8_t *payload, size_t length)
+{
     if (!S2_WS_IsOpen(ws)) return S2_WS_CLOSED;
-    return sendFrame(ws, 9, NULL, 0);
+    if (length > 125 || (length != 0 && payload == NULL)) return S2_WS_INVALID_ARGUMENT;
+    return sendFrame(ws, 9, payload, length);
 }
 
 static bool validClose(unsigned code)
@@ -290,7 +296,7 @@ S2_WS_RESULT S2_WS_Feed(S2_WS *ws, const uint8_t *bytes, size_t length)
         if (opcode == 9) {
             if (sendFrame(ws, 10, payload, size) != S2_WS_OK) return S2_WS_IO_ERROR;
         } else if (opcode == 10) {
-            /* Heartbeat timeout tracking belongs to the transport task. */
+            if (ws->platform.pong != NULL) ws->platform.pong(ws->platform.user, payload, size);
         } else if (opcode == 8) {
             if (size == 1) return protocolError(ws, 1002);
             if (size >= 2 && !validClose((unsigned)payload[0] * 256 + payload[1])) return protocolError(ws, 1002);

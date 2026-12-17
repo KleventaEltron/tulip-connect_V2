@@ -18,6 +18,7 @@ typedef struct {
     S2_TLS_ERROR tlsError;
     int wolfError;
     uint32_t attempts;
+    bool heartbeatTimedOut;
 } APP_S2_STATUS;
 
 /* Future provisioning supplies ONE freshly initiated S2 Connect session.
@@ -30,7 +31,9 @@ typedef struct {
     const char *hostname, *path, *commToken;
     const uint8_t *caDer;
     size_t caLength;
+    uint8_t trustMode;
     uint32_t lifetimeMs;
+    const uint8_t *leafFingerprint; /* Optional HTTPS peer binding: 32 SHA256 bytes. */
 } APP_S2_SESSION;
 
 /* Caller allocates statically only when S2 is configured. Keep alive until
@@ -40,8 +43,9 @@ typedef struct {
     S2_TRANSPORT transport;
     char hostname[S2_TLS_HOST_MAX+1u], authority[S2_TLS_HOST_MAX+7u];
     char path[APP_S2_PATH_MAX+1u], token[APP_S2_TOKEN_MAX+1u];
-    uint8_t ca[APP_S2_CA_MAX];
+    uint8_t ca[APP_S2_CA_MAX],expectedLeaf[32];
     size_t caLength;
+    uint8_t trustMode;
     uint32_t ipv4, issuedAt, lifetimeMs;
     uint16_t port;
 } APP_S2_WORKSPACE;

@@ -35,6 +35,8 @@ typedef struct {
     /* Connection ended; called once. Transport owns final-frame drain/close.
      * Callback must not reenter the codec. Network-loss Reset must discard writes. */
     void (*closed)(void *user);
+    /* Optional; payload valid only during callback. No codec reentry. */
+    void (*pong)(void *user, const uint8_t *payload, size_t length);
 } S2_WS_PLATFORM;
 
 typedef struct {
@@ -63,6 +65,7 @@ S2_WS_RESULT S2_WS_AcceptUpgrade(S2_WS *ws, const char *headers, size_t length);
 S2_WS_RESULT S2_WS_Feed(S2_WS *ws, const uint8_t *bytes, size_t length);
 S2_WS_RESULT S2_WS_SendText(S2_WS *ws, const char *text, size_t length);
 S2_WS_RESULT S2_WS_Ping(S2_WS *ws);
+S2_WS_RESULT S2_WS_PingPayload(S2_WS *ws, const uint8_t *payload, size_t length);
 /* Abrupt network loss: clear state and notify closed once; never sends a frame. */
 void S2_WS_Reset(S2_WS *ws);
 bool S2_WS_IsOpen(const S2_WS *ws);

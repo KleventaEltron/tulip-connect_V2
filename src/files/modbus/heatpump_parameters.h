@@ -753,6 +753,22 @@
 #define RETURN_DIFFERENTIAL_VALUE_HEATING     0xC023
 #define RETURN_DIFFERENTIAL_VALUE_COOLING     0xC024
 
+// Connect-only, 0..120 minutes (0 = immediate); never forward to the outdoor unit.
+#define ADDRESS_TULIP_CONNECT_HYBRID_HEATING_DELAY_MINUTES 0xC025
+
+/* Connect-only S2 installation configuration; never forward to the heat pump.
+ * C030-C034 form an atomic commissioning group. C035 may stand alone. */
+#define ADDRESS_TULIP_CONNECT_S2_BUFFER_VOLUME_LITRES       0xC030
+#define ADDRESS_TULIP_CONNECT_S2_THERMAL_OUTPUT_100W        0xC031
+#define ADDRESS_TULIP_CONNECT_S2_METER_PHASES               0xC032
+#define ADDRESS_TULIP_CONNECT_S2_CONFIGURATION_FLAGS        0xC033
+#define ADDRESS_TULIP_CONNECT_S2_CONFIGURATION_COMMIT       0xC034
+#define ADDRESS_TULIP_CONNECT_S2_COMMUNICATION_ENABLED      0xC035
+/* Undefined addresses in the reserved range must also remain local. */
+#define S2_INSTALLATION_FIRST ADDRESS_TULIP_CONNECT_S2_BUFFER_VOLUME_LITRES
+#define S2_INSTALLATION_LAST                                0xC03F
+
+
 
 extern uint16_t RealTimeData1          [REGISTERS_AMOUNT_REAL_TIME_DATA_1]         [PARAMETERS_ARRAY_LENGTH] [MAX_AMOUNT_HEATPUMPS_IN_CASCADE]; 
 extern uint16_t RealTimeData2          [REGISTERS_AMOUNT_REAL_TIME_DATA_2]         [PARAMETERS_ARRAY_LENGTH]; 
@@ -809,4 +825,4 @@ void printHeadOfStringBuffer();
 bool compareEmptySetting(MANUAL_SETTING setting);
 uint8_t getSettingsQueuedAmount();
 
-#endif 
+#endif

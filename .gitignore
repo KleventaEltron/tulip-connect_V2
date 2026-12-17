@@ -2,6 +2,9 @@
 tulip_connect.X/nbproject/private/
 tulip_connect.X/nbproject/Package-*
 
+# Machine-specific tool paths (existing tracked Makefiles remain tracked)
+/tulip_connect.X/nbproject/Makefile-local-*.mk
+
 # Keep project configuration files tracked
 !tulip_connect.X/nbproject/Makefile
 !tulip_connect.X/nbproject/configurations.xml
@@ -12,9 +15,8 @@ tulip_connect.X/dist/
 tulip_connect.X/debug/
 tulip_connect.X/queuelogs/
 tulip_connect.X/build/
-tulip_connect.X/.generated_files/flags/default/
-tulip_connect.X/.generated_files/flags/debug/
-tulip_connect.X/.generated_files/flags/Debug/
+/tulip_connect.X/disassembly/
+/tulip_connect.X/.generated_files/
 
 # Ignore sensitive files
 src/files/credentials.h
@@ -26,16 +28,13 @@ src/files/credentials.h
 *.map
 *.o
 *.d
-*.s
 *.lst
-*.gld
-*.a
-*.S
 
 # Ignore debugging files
 *.dSYM/
 *.pdb
 *.log
+*.log.inx
 
 # Ignore MPLABX auto-generated files
 *.dep
@@ -47,7 +46,6 @@ src/files/credentials.h
 *.idb
 *.map
 *.sym
-*.asm
 
 # Ignore temporary files
 *.bak
@@ -56,11 +54,24 @@ src/files/credentials.h
 *.tmp
 *.cache
 
+# Harmony configuration backups
+*.mc3.bak*
+
+# Local Python environments and caches
+.venv/
+venv/
+.pytest_cache/
+*.py[cod]
+
 # macOS specific files
 .DS_Store
 
 # Windows specific files
 Thumbs.db
+Desktop.ini
+
+# Temporary Word files
+~$*.docx
 # Private S2 bench certificates, credentials and generated firmware fixture
 /tools/s2_comm_test/local/
 /src/files/s2/s2_comm_test_local.h

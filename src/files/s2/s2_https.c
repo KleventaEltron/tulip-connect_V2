@@ -87,7 +87,7 @@ static const char *requestPath(const S2_SESSION_REQUEST *q,const char *host,uint
     const char *p,*end,*hostEnd;
     unsigned parsedPort=443;
     size_t i,n;
-    if(q->method==NULL || strcmp(q->method,"POST")!=0 || strncmp(q->url,"https://",8)!=0)return NULL;
+    if(q->method==NULL || (strcmp(q->method,"POST")!=0&&strcmp(q->method,"GET")!=0) || strncmp(q->url,"https://",8)!=0)return NULL;
     p=q->url+8;end=strchr(p,'/');if(end==NULL)return NULL;
     hostEnd=memchr(p,':',(size_t)(end-p));if(hostEnd==NULL)hostEnd=end;
     n=(size_t)(hostEnd-p);if(n!=strlen(host))return NULL;
@@ -106,32 +106,32 @@ static const char *requestPath(const S2_SESSION_REQUEST *q,const char *host,uint
     return end;
 }
 
+bool S2_HTTPS_BeginRequest(S2_HTTPS *c,S2_TLS *tls,uint16_t port,const S2_SESSION_REQUEST *q,uint32_t now)
+{
+    const char *path;char auth[S2_SESSION_TOKEN_SIZE+32];int length;size_t i;
+    if(!c||!tls||!q||!port||c->state==S2_HTTPS_SENDING||c->state==S2_HTTPS_READING||tls->state!=S2_TLS_VERIFIED)return false;
+    if(c->tls&&c->tls!=tls)S2_TLS_Close(c->tls);
+    erase(c,sizeof(*c));c->tls=tls;c->startedAt=now;c->parseState=S2_HTTPS_HEADERS;c->request=*q;
+    if(!S2_TLS_GetPlatform(tls,&c->backend)||!c->backend.verified(c->backend.user)||!S2_TLS_PeerMatches(tls,tls->hostname,port)) {fail(c,S2_HTTPS_ERROR_TLS);return false;}
+    path=requestPath(&c->request,tls->hostname,port);
+    if(!path||(!strcmp(q->method,"GET")&&q->body[0])) {fail(c,S2_HTTPS_ERROR_ARGUMENT);return false;}
+    for(i=0;q->bearer[i];i++)if(i>=S2_SESSION_TOKEN_SIZE-1||(unsigned char)q->bearer[i]<33||(unsigned char)q->bearer[i]>126) {fail(c,S2_HTTPS_ERROR_ARGUMENT);return false;}
+    if(tls->provisional && !( (!q->bearer[0]&&(!strcmp(q->method,"GET")||strstr(path,"/requestPairing")||strstr(path,"/preparePairing")||strstr(path,"/cancelPreparePairing")||strstr(path,"/waitForPairing"))) ||
+       (strstr(path,"/finalizePairing")&&!strcmp(q->body,"{\"success\":false}")))) {fail(c,S2_HTTPS_ERROR_TLS);return false;}
+    auth[0]=0;if(q->bearer[0])snprintf(auth,sizeof(auth),"Authorization: Bearer %s\r\n",q->bearer);
+    length=snprintf((char*)c->tx,sizeof(c->tx),"%s %s HTTP/1.1\r\nHost: %s:%u\r\n%sContent-Type: application/json\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nContent-Length: %lu\r\nConnection: keep-alive\r\n\r\n%s",
+        q->method,path,tls->hostname,(unsigned)port,auth,(unsigned long)strlen(q->body),q->body);
+    erase(auth,sizeof(auth));erase(&c->request,sizeof(c->request));
+    if(length<0||(size_t)length>=sizeof(c->tx)){fail(c,S2_HTTPS_ERROR_LIMIT);return false;}
+    c->txLength=(size_t)length;c->state=S2_HTTPS_SENDING;return true;
+}
 bool S2_HTTPS_Begin(S2_HTTPS *c,S2_TLS *tls,uint16_t port,S2_SESSION *session,uint32_t now)
 {
-    const char *path;
-    int length;
-    if(c==NULL || tls==NULL || session==NULL || port==0 ||
-        c->state==S2_HTTPS_SENDING || c->state==S2_HTTPS_READING ||
-        tls->state!=S2_TLS_VERIFIED || (session->state!=S2_SESSION_INITIATE && session->state!=S2_SESSION_CONFIRM))return false;
-    if(c->tls!=NULL && c->tls!=tls)S2_TLS_Close(c->tls);
-    erase(c,sizeof(*c));c->tls=tls;c->session=session;c->parseState=S2_HTTPS_HEADERS;
-    if(!S2_TLS_GetPlatform(tls,&c->backend) || !c->backend.verified(c->backend.user) ||
-        !S2_TLS_PeerMatches(tls,tls->hostname,port)) {
-        fail(c,S2_HTTPS_ERROR_TLS);return false;
-    }
-    c->sessionResult=S2_SESSION_Request(session,&c->request,now);
-    if(c->sessionResult!=S2_SESSION_OK) {fail(c,S2_HTTPS_ERROR_REQUEST);return false;}
-    path=requestPath(&c->request,tls->hostname,port);
-    if(path==NULL) {fail(c,S2_HTTPS_ERROR_ARGUMENT);return false;}
-    length=snprintf((char*)c->tx,sizeof(c->tx),
-        "POST %s HTTP/1.1\r\nHost: %s:%u\r\nAuthorization: Bearer %s\r\n"
-        "Content-Type: application/json\r\nAccept: application/json\r\nAccept-Encoding: identity\r\n"
-        "Content-Length: %lu\r\nConnection: keep-alive\r\n\r\n%s",
-        path,tls->hostname,(unsigned)port,c->request.bearer,
-        (unsigned long)strlen(c->request.body),c->request.body);
-    erase(&c->request,sizeof(c->request));
-    if(length<0 || (size_t)length>=sizeof(c->tx)) {fail(c,S2_HTTPS_ERROR_LIMIT);return false;}
-    c->txLength=(size_t)length;c->state=S2_HTTPS_SENDING;return true;
+    S2_SESSION_REQUEST q;S2_SESSION_RESULT result;bool ok;
+    if(!session||!tls||tls->provisional||(session->state!=S2_SESSION_INITIATE&&session->state!=S2_SESSION_CONFIRM))return false;
+    result=S2_SESSION_Request(session,&q,now);if(result!=S2_SESSION_OK)return false;
+    ok=S2_HTTPS_BeginRequest(c,tls,port,&q,now);erase(&q,sizeof(q));
+    if(ok){c->session=session;c->sessionResult=result;}return ok;
 }
 
 static bool headers(S2_HTTPS *c)
@@ -273,6 +273,7 @@ static bool feed(S2_HTTPS *c,const uint8_t *data,size_t length)
 }
 static void complete(S2_HTTPS *c,uint32_t now)
 {
+    if(!c->session){c->state=S2_HTTPS_DONE;return;}
     c->sessionResult=S2_SESSION_Response(c->session,c->httpStatus,c->body,c->bodyLength,true,now);
     if(c->sessionResult!=S2_SESSION_OK) {fail(c,S2_HTTPS_ERROR_SESSION);return;}
     clearBuffers(c);c->state=S2_HTTPS_DONE;
@@ -285,8 +286,9 @@ void S2_HTTPS_Tasks(S2_HTTPS *c,uint32_t now)
     if(c==NULL || c->tls==NULL)return;
     if(c->state==S2_HTTPS_DONE) {S2_TLS_Tasks(c->tls,now);return;}
     if(c->state!=S2_HTTPS_SENDING && c->state!=S2_HTTPS_READING)return;
-    S2_SESSION_Tasks(c->session,now);
-    if(c->session->state==S2_SESSION_FAILED) {fail(c,S2_HTTPS_ERROR_SESSION);return;}
+    if(!c->session&&(uint32_t)(now-c->startedAt)>=15000u){fail(c,S2_HTTPS_ERROR_IO);return;}
+    if(c->session)S2_SESSION_Tasks(c->session,now);
+    if(c->session&&c->session->state==S2_SESSION_FAILED) {fail(c,S2_HTTPS_ERROR_SESSION);return;}
     S2_TLS_Tasks(c->tls,now);
     if(!c->backend.verified(c->backend.user)) {fail(c,S2_HTTPS_ERROR_TLS);return;}
     if(c->state==S2_HTTPS_SENDING) {
@@ -314,4 +316,9 @@ void S2_HTTPS_Stop(S2_HTTPS *c)
     }
     if(c->tls!=NULL)S2_TLS_Close(c->tls);
     erase(c,sizeof(*c));
+}
+
+bool S2_HTTPS_Release(S2_HTTPS *c){
+    if(c&&c->state==S2_HTTPS_DONE&&c->reusable&&c->tls&&c->tls->state==S2_TLS_VERIFIED){c->tls=NULL;S2_HTTPS_Stop(c);return true;}
+    S2_HTTPS_Stop(c);return false;
 }

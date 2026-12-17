@@ -1,3 +1,4 @@
+#include "app_s2_pairing_tasks.h"
 
 #include <stddef.h>                    
 #include <stdbool.h>                   
@@ -24,6 +25,8 @@
 
 #define LOGGING_TIMEOUT_MS 200000
 #define TCPIP_STACK_INDEX_0 0
+#define LOGGING_RECOVERY_FAILURES 5u
+#define LOGGING_RECOVERY_WINDOW_MS 300000u
 
 //int stackResetCount = 0;
 //int TcpIPStackResetCount = 0;  
@@ -40,8 +43,13 @@ bool firstStartAfterBoot = true;
 static volatile bool loggingTimedOut;
 static bool loggingLockHeld;
 static bool retryPending,retryOnlySettings,cycleSuccess,overviewPending,freshConnection;
+static bool telemetryAccepted;
 static uint32_t retryAt,retryDelay,phaseSince,attemptSince,overviewRevision;
 static unsigned retryFailures;
+static uint32_t consecutiveFailures;
+static bool connectionAttempted;
+static unsigned connectionFailures;
+static uint32_t connectionFailureSince;
 static APP_LOGGING_TASKS_STATES observedState,resumeAfterTls=APP_LOGGING_TASKS_STATE_INIT;
 static uint32_t loggingMilliseconds(void) {
     uint64_t n=SYS_TIME_Counter64Get();uint32_t hz=SYS_TIME_FrequencyGet();
@@ -53,21 +61,51 @@ static void releaseOwnedLoggingLock(void)
     if (loggingLockHeld && releaseLoggingLock()) loggingLockHeld = false;
 }
 
+static void clearConnectionFailures(void) {
+    connectionFailures=0;connectionFailureSince=0;
+}
+static void considerStackRecovery(void) {
+    uint32_t now=loggingMilliseconds();
+    if(!connectionAttempted || !NETWORK_MANAGER_IsReady())return;
+    if(connectionFailures==0)connectionFailureSince=now;
+    if(connectionFailures<LOGGING_RECOVERY_FAILURES)connectionFailures++;
+    if(connectionFailures>=LOGGING_RECOVERY_FAILURES &&
+       (uint32_t)(now-connectionFailureSince)>=LOGGING_RECOVERY_WINDOW_MS &&
+       NETWORK_MANAGER_RequestRecovery()) {
+        SYS_CONSOLE_MESSAGE("Logging recovery: requested shared TCP/IP restart after persistent connection/TLS failures\r\n");
+        clearConnectionFailures();
+    }
+}
+
 static void finishLoggingAttempt(bool success) {
+    if(!success)loggingReportNetworkState(); /* Capture live socket before close. */
     TC2_TimerStop();loggingTimedOut=false;closeSocket();releaseOwnedLoggingLock();
     if(success) {
-        retryFailures=0;retryPending=false;
+        clearConnectionFailures();
+        retryFailures=0;consecutiveFailures=0;retryPending=false;
         SYS_CONSOLE_MESSAGE("Logging transaction completed successfully\r\n");
     } else if(!retryPending) {
+        considerStackRecovery();
         if(retryFailures<5)retryFailures++;
         retryDelay=5000u<<(retryFailures-1u);if(retryDelay>60000u)retryDelay=60000u;
-        retryAt=loggingMilliseconds();retryOnlySettings=onlyDoSettings;retryPending=true;
-        SYS_CONSOLE_PRINT("Logging recovery: retry in %lu ms (failure %u)\r\n",(unsigned long)retryDelay,retryFailures);
+        retryAt=loggingMilliseconds();retryOnlySettings=onlyDoSettings||telemetryAccepted;retryPending=true;
+        if(consecutiveFailures!=UINT32_MAX)consecutiveFailures++;
+        /* Keep the failing phase on EVERY retry line so a short console tail
+         * still identifies what failed. 'failure 5' is a capped backoff level. */
+        SYS_CONSOLE_PRINT("Logging recovery: retry in %lu ms (failure %u) consecutive=%lu state=%u dns=%d uptime_ms=%lu\r\n",
+            (unsigned long)retryDelay,retryFailures,(unsigned long)consecutiveFailures,
+            (unsigned)app_logging_tasksData.state,
+            app_logging_tasksData.state==APP_LOGGING_TASKS_WAIT_ON_DNS?loggingDnsPoll():999,
+            (unsigned long)loggingMilliseconds());
     }
+    connectionAttempted=false;
     resumeAfterTls=APP_LOGGING_TASKS_STATE_INIT;onlyDoSettings=false;cycleSuccess=freshConnection=false;
     app_logging_tasksData.state=APP_LOGGING_TASKS_IDLE;
 }
 static void loggingNetworkDown(void) {
+    /* Cable/address loss and intentional manager teardown are not evidence of
+     * a stuck online transport. Do not request recovery from a down callback. */
+    connectionAttempted=false;clearConnectionFailures();
     if(app_logging_tasksData.state!=APP_LOGGING_TASKS_IDLE&&app_logging_tasksData.state!=APP_LOGGING_TASKS_STATE_INIT)
         finishLoggingAttempt(false);
     else {TC2_TimerStop();loggingTimedOut=false;closeSocket();releaseOwnedLoggingLock();}
@@ -84,7 +122,9 @@ void APP_LOGGING_TASKS_Initialize ( void )
     initializeMutex();
     loggingTimedOut = false;
     loggingLockHeld = false;
-    retryPending=cycleSuccess=overviewPending=false;retryFailures=0;retryDelay=0;
+    connectionAttempted=false;clearConnectionFailures();
+    retryPending=cycleSuccess=overviewPending=false;retryFailures=0;consecutiveFailures=0;retryDelay=0;
+    telemetryAccepted=false;
     observedState=APP_LOGGING_TASKS_STATE_INIT;phaseSince=loggingMilliseconds();
              
     memset(&app_logging_tasksData, 0, sizeof (app_logging_tasksData));
@@ -100,7 +140,9 @@ void APP_LOGGING_TASKS_Tasks ( void )
 {
     if (loggingTimedOut)
     {
-        loggingNetworkDown();
+        SYS_CONSOLE_PRINT("Logging hardware deadline expired: state=%u\r\n",(unsigned)app_logging_tasksData.state);
+        if(loggingLockHeld)finishLoggingAttempt(false);
+        else {TC2_TimerStop();loggingTimedOut=false;}
         return;
     }
     if (app_logging_tasksData.state != APP_LOGGING_TASKS_STATE_INIT &&
@@ -125,6 +167,7 @@ void APP_LOGGING_TASKS_Tasks ( void )
                     case APP_LOGGING_TASKS_WAIT_FOR_NEW_SETTINGS_CHANGED:
                     case APP_LOGGING_TASKS_SEND_NEW_SETTINGS_OVERVIEW:limit=120000u;break;
                     case APP_LOGGING_TASKS_WAIT_ON_DNS:limit=10000u;break;
+                    case APP_LOGGING_TASKS_WAIT_PAIRING_STATUS:
                     case APP_LOGGING_TASKS_WAIT_RECEIVE_SOCKET_READY:
                     case APP_LOGGING_TASKS_READ_RECEIVE_BUFFER:
                     case APP_LOGGING_TASKS_WAIT_RECEIVE_SOCKET_READY_UPDATE_SETTINGS:
@@ -138,6 +181,8 @@ void APP_LOGGING_TASKS_Tasks ( void )
                 if(loggingTransmitBusy())return;
                 if((waitingResponse?(uint32_t)(now-loggingLastProgress()):(uint32_t)(now-phaseSince))>=(waitingResponse?15000u:limit)) {
                     SYS_CONSOLE_PRINT("Logging phase timeout: state=%u\r\n",(unsigned)app_logging_tasksData.state);
+                    if(app_logging_tasksData.state==APP_LOGGING_TASKS_WAIT_ON_DNS)
+                        SYS_CONSOLE_PRINT("Logging DNS wait expired: result=%d\r\n",loggingDnsPoll());
                     finishLoggingAttempt(false);return;
                 }
                 break;
@@ -171,6 +216,7 @@ void APP_LOGGING_TASKS_Tasks ( void )
 //                break;
 //            }
             
+            if(APP_S2_PAIRING_StatusPending()||APP_S2_PAIRING_PollDue()){onlyDoSettings=true;app_logging_tasksData.state=APP_LOGGING_TASKS_WAIT_FOR_LOGGING_UNLOCK;break;}
             if (LoggingTimerExpiredSettingsInterval() && !onlyDoSettings) {
                 SYS_CONSOLE_PRINT("***** ONLY DO SETTINGS ***** \r\n");
                 app_logging_tasksData.state = APP_LOGGING_TASKS_WAIT_FOR_LOGGING_UNLOCK;
@@ -191,7 +237,8 @@ void APP_LOGGING_TASKS_Tasks ( void )
             
             if (!NETWORK_MANAGER_IsReady()) break;
             if (!setLoggingLock()) break;
-            loggingLockHeld = true;attemptSince=loggingMilliseconds();cycleSuccess=false;
+            connectionAttempted=false;
+            loggingLockHeld = true;attemptSince=loggingMilliseconds();cycleSuccess=false;telemetryAccepted=false;
             app_logging_tasksData.state = APP_LOGGING_TASKS_WAIT_FOR_TCPIP_INIT;  
             break;
         }
@@ -237,9 +284,20 @@ void APP_LOGGING_TASKS_Tasks ( void )
         
         case APP_LOGGING_TASKS_PARSE_STRING_TO_IP:
         {
+            connectionAttempted=true;
             TCPIP_DNS_RESULT result;
             //SYS_CONSOLE_PRINT("Using DNS to Resolve '%s'\r\n", HOST);
-            result = retryFailures?TCPIP_DNS_Send_Query(HOST,TCPIP_DNS_TYPE_A):TCPIP_DNS_Resolve(HOST, TCPIP_DNS_TYPE_A);
+            /* Harmony forced queries retain ENTRY_TIMEOUT on an existing entry,
+             * disabling its retry scheduler. Recreate only our host's entry;
+             * leave other clients' DNS cache and the shared stack untouched. */
+            if(retryFailures) {
+                result=TCPIP_DNS_RemoveEntry(HOST);
+                if(result!=TCPIP_DNS_RES_OK && result!=TCPIP_DNS_RES_NO_NAME_ENTRY) {
+                    SYS_CONSOLE_PRINT("Logging DNS refresh failed: result=%d\r\n",(int)result);
+                    finishLoggingAttempt(false);break;
+                }
+            }
+            result = TCPIP_DNS_Resolve(HOST, TCPIP_DNS_TYPE_A);
                 
             SYS_ASSERT(result != TCPIP_DNS_RES_NAME_IS_IPADDRESS, "DNS Result is TCPIP_DNS_RES_NAME_IS_IPADDRESS, which should not happen since we already checked");
             if (result >= 0) {
@@ -255,10 +313,15 @@ void APP_LOGGING_TASKS_Tasks ( void )
         
         case APP_LOGGING_TASKS_WAIT_ON_DNS:
         {
-            if (!waitOnDNS()) {
-                break;
+            int result=loggingDnsPoll();
+            switch(result) {
+                case TCPIP_DNS_RES_PENDING:break;
+                case TCPIP_DNS_RES_OK:
+                    app_logging_tasksData.state=APP_LOGGING_TASKS_START_CONNECTION;break;
+                default:
+                    SYS_CONSOLE_PRINT("Logging DNS resolution failed: result=%d\r\n",result);
+                    finishLoggingAttempt(false);break;
             }
-            app_logging_tasksData.state = APP_LOGGING_TASKS_START_CONNECTION;
             break;
         }
             
@@ -266,6 +329,7 @@ void APP_LOGGING_TASKS_Tasks ( void )
         
         case APP_LOGGING_TASKS_START_CONNECTION:
         {
+            connectionAttempted=true;
             SYS_CONSOLE_PRINT("***** LOGGING LOCK SET ***** \r\n");
             if (!startSocketConnection()) {
                 app_logging_tasksData.state = APP_LOGGING_TASKS_CLOSE_CONNECTION;
@@ -309,13 +373,14 @@ void APP_LOGGING_TASKS_Tasks ( void )
                     break;
                     
                 case SSL_NEGOTIATION_SUCCES:
+                    connectionAttempted=false;clearConnectionFailures();
                     freshConnection=true;
                     if(resumeAfterTls!=APP_LOGGING_TASKS_STATE_INIT) {
                         app_logging_tasksData.state=resumeAfterTls;resumeAfterTls=APP_LOGGING_TASKS_STATE_INIT;break;
                     }
                     if (onlyDoSettings) {
                         SYS_CONSOLE_PRINT("***** SKIPPING INTIAL SETTINGS LOG ***** \r\n");
-                        app_logging_tasksData.state = APP_LOGGING_TASKS_REQUEST_UPDATE_SETTINGS;
+                        app_logging_tasksData.state = APP_S2_PAIRING_StatusPending()?APP_LOGGING_TASKS_SEND_PAIRING_STATUS:APP_LOGGING_TASKS_REQUEST_UPDATE_SETTINGS;
                     } else {
                         app_logging_tasksData.state = APP_LOGGING_TASKS_SEND_REQUEST_SSL;
                     }
@@ -370,8 +435,10 @@ void APP_LOGGING_TASKS_Tasks ( void )
             //if(!readNetworkBufferBodySslResponse()) {
             //    break;
             //}
-            if(!areUpdateSettingsAvailable()) {
-                if(loggingIoFailed()) {app_logging_tasksData.state=APP_LOGGING_TASKS_CLOSE_CONNECTION;break;}
+            bool updatesAvailable=areUpdateSettingsAvailable();
+            if(loggingIoFailed()) {app_logging_tasksData.state=APP_LOGGING_TASKS_CLOSE_CONNECTION;break;}
+            telemetryAccepted=true;
+            if(!updatesAvailable) {
             //if(!readNetworkBufferBodySslResponse()) {
                 SYS_CONSOLE_PRINT("No update settings avialable, closing connection!\r\n");
                 if (getSettingChangedInDisplay() || overviewPending || firstStartAfterBoot) {
@@ -393,6 +460,7 @@ void APP_LOGGING_TASKS_Tasks ( void )
     
         case APP_LOGGING_TASKS_REQUEST_UPDATE_SETTINGS:
         {
+            APP_S2_PAIRING_Polled();
             if(!freshConnection&&!loggingConnectionReusable()) {
                 closeSocket();resumeAfterTls=APP_LOGGING_TASKS_REQUEST_UPDATE_SETTINGS;
                 app_logging_tasksData.state=APP_LOGGING_TASKS_START_CONNECTION;break;
@@ -439,6 +507,7 @@ void APP_LOGGING_TASKS_Tasks ( void )
         case APP_LOGGING_TASKS_PARSE_UPDATE_SETTINGS:
         {
             if (parse_modbus_settings()) {
+                if(loggingPairingCommand()){app_logging_tasksData.state=APP_LOGGING_TASKS_SEND_PAIRING_STATUS;break;}
                 //SYS_CONSOLE_PRINT("Done receiving data from server, SETTING PARSED!\r\n");
                 overviewPending=true;
                 resetLoggingTimers();
@@ -537,6 +606,16 @@ void APP_LOGGING_TASKS_Tasks ( void )
         }            
                 
         
+        case APP_LOGGING_TASKS_SEND_PAIRING_STATUS:
+            if(!freshConnection&&!loggingConnectionReusable()){
+                closeSocket();resumeAfterTls=APP_LOGGING_TASKS_SEND_PAIRING_STATUS;app_logging_tasksData.state=APP_LOGGING_TASKS_START_CONNECTION;break;
+            }
+            freshConnection=false;
+            if(!sendS2PairingStatus()){app_logging_tasksData.state=APP_LOGGING_TASKS_CLOSE_CONNECTION;break;}
+            resetRxBuffer();app_logging_tasksData.state=APP_LOGGING_TASKS_WAIT_PAIRING_STATUS;break;
+        case APP_LOGGING_TASKS_WAIT_PAIRING_STATUS:
+            if(readS2PairingStatusDone()){cycleSuccess=true;app_logging_tasksData.state=APP_LOGGING_TASKS_CLOSE_CONNECTION;}
+            break;
         case APP_LOGGING_TASKS_CLOSE_CONNECTION:
         {
             SYS_CONSOLE_PRINT("******** CLOSING CONNECTION **********!\r\n");

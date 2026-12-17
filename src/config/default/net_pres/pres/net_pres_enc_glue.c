@@ -79,30 +79,36 @@ net_pres_wolfsslInfo net_pres_wolfSSLInfoStreamClient0;
 	
 int NET_PRES_EncGlue_StreamClientReceiveCb0(void *sslin, char *buf, int sz, void *ctx)
 {
-    int fd = *(int *)ctx;
-    uint16_t bufferSize;
-    bufferSize = (*net_pres_wolfSSLInfoStreamClient0.transObject->fpReadyToRead)((uintptr_t)fd);
-    if (bufferSize == 0)
-    {
-        return WOLFSSL_CBIO_ERR_WANT_READ;
-    }
-    bufferSize = (*net_pres_wolfSSLInfoStreamClient0.transObject->fpRead)((uintptr_t)fd, (uint8_t*)buf, sz);
-    return bufferSize;
+    int fd, result;
+    uint16_t ready;
+    (void)sslin;
+    if(ctx == NULL || buf == NULL || sz <= 0) return WOLFSSL_CBIO_ERR_GENERAL;
+    fd = *(int *)ctx;
+    ready = (*net_pres_wolfSSLInfoStreamClient0.transObject->fpReadyToRead)((uintptr_t)fd);
+    if(ready == 0) return (*net_pres_wolfSSLInfoStreamClient0.transObject->fpIsConnected)((uintptr_t)fd) ?
+        WOLFSSL_CBIO_ERR_WANT_READ : WOLFSSL_CBIO_ERR_CONN_CLOSE;
+    if(sz < ready) ready = (uint16_t)sz;
+    result = (*net_pres_wolfSSLInfoStreamClient0.transObject->fpRead)((uintptr_t)fd, (uint8_t*)buf, ready);
+    if(result < 0 || result > ready) return WOLFSSL_CBIO_ERR_GENERAL;
+    return result == 0 ? WOLFSSL_CBIO_ERR_WANT_READ : result;
 }
 int NET_PRES_EncGlue_StreamClientSendCb0(void *sslin, char *buf, int sz, void *ctx)
 {
-    int fd = *(int *)ctx;
-    uint16_t bufferSize;
-    bufferSize = (*net_pres_wolfSSLInfoStreamClient0.transObject->fpReadyToWrite)((uintptr_t)fd);
-    if (bufferSize == 0)
-    {
-        return WOLFSSL_CBIO_ERR_WANT_WRITE;
-    }
-
-    bufferSize =  (*net_pres_wolfSSLInfoStreamClient0.transObject->fpWrite)((uintptr_t)fd, (uint8_t*)buf, (uint16_t)sz);
-    return bufferSize;
+    int fd, result;
+    uint16_t ready;
+    (void)sslin;
+    if(ctx == NULL || buf == NULL || sz <= 0) return WOLFSSL_CBIO_ERR_GENERAL;
+    fd = *(int *)ctx;
+    if(!(*net_pres_wolfSSLInfoStreamClient0.transObject->fpIsConnected)((uintptr_t)fd))
+        return WOLFSSL_CBIO_ERR_CONN_CLOSE;
+    ready = (*net_pres_wolfSSLInfoStreamClient0.transObject->fpReadyToWrite)((uintptr_t)fd);
+    if(ready == 0) return WOLFSSL_CBIO_ERR_WANT_WRITE;
+    if(sz < ready) ready = (uint16_t)sz;
+    result = (*net_pres_wolfSSLInfoStreamClient0.transObject->fpWrite)((uintptr_t)fd, (uint8_t*)buf, ready);
+    if(result < 0 || result > ready) return WOLFSSL_CBIO_ERR_GENERAL;
+    return result == 0 ? WOLFSSL_CBIO_ERR_WANT_WRITE : result;
 }
-	
+
 static uint8_t _net_pres_wolfsslUsers = 0;
 
 		
@@ -165,6 +171,7 @@ bool NET_PRES_EncProviderStreamClientOpen0(uintptr_t transHandle, void * provide
         }
         if (wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, NET_PRES_SNI_HOST_NAME, strlen(NET_PRES_SNI_HOST_NAME)) != WOLFSSL_SUCCESS)
         {
+            wolfSSL_free(ssl);
             return false;
         }
         memcpy(providerData, &ssl, sizeof(WOLFSSL*));

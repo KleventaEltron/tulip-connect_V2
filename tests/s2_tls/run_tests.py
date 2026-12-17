@@ -19,5 +19,5 @@ with tempfile.TemporaryDirectory(prefix="tulip-s2-tls-") as temporary:
         "-I" + str(root / "src/files/s2"), str(root / "src/files/s2/s2_tls.c"),
         str(root / "src/files/s2/s2_sha1.c"),
         str(root / "src/files/s2/s2_ws.c"), str(root / "src/files/s2/s2_transport.c"), str(root / "tests/s2_tls/test_tls.c"),
-        "-o", str(executable)], check=True)
+        "-lbcrypt", "-Wno-misleading-indentation", "-Wno-unused-function", "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

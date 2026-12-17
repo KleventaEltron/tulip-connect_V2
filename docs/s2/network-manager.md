@@ -103,3 +103,15 @@ There must be exactly one application owner of TCPIP_STACK_Initialize and
 TCPIP_STACK_Deinitialize: network_manager.c. The generated network configuration
 and module table are still used by that owner. No linker/bootloader offset changes
 are needed.
+
+
+## Client-requested stack recovery
+
+NETWORK_MANAGER_RequestRecovery now queues a main-loop recovery for persistent
+client connection failures. The manager rechecks readiness, invokes all client-down
+callbacks before stack teardown, waits five seconds and reinitializes. It limits
+client-requested restarts to at most one per 15 minutes; a lost readiness/address
+cancels a pending request. Existing automatic physical stack recovery remains.
+S2 must release its channel/HTTPS sockets in its existing down callbacks and obtain
+a fresh authenticated session afterward. See ../logging/recovery.md for logging's
+five-failure/five-minute escalation policy and hardware verification procedure.

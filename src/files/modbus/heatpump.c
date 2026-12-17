@@ -18,6 +18,13 @@
 
 #define MAX_SETTING_RETRIES 3
 
+static HEATPUMP_READ_OBSERVER readObserver;
+static void *readObserverUser;
+bool Heatpump_RegisterReadObserver(HEATPUMP_READ_OBSERVER observer,void *user) {
+    if(!observer || (readObserver && (readObserver!=observer || readObserverUser!=user)))return false;
+    readObserver=observer;readObserverUser=user;return true;
+}
+
 static uint8_t settingRetryCounter = 0;
 
 void ResetHeatpumpSettingRetryCounter(void)
@@ -301,6 +308,7 @@ static void parseReadRegs(uint8_t * txBuffer, uint8_t * rxBuffer)
 
         saveDataToMemory(i, data, deviceAddress);
     }
+    if(readObserver)readObserver(readObserverUser,deviceAddress,registerAddress,amountOfRegisters);
 }
 
 

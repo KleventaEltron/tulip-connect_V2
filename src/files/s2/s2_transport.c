@@ -9,6 +9,8 @@ static void releaseBackend(S2_TRANSPORT *t, S2_TRANSPORT_STATE state)
     }
     memset(t->queue, 0, sizeof(t->queue)); /* Includes token-bearing upgrade. */
     t->queueOffset = t->queueLength = t->headerLength = 0;
+    t->pingQueued = t->awaitingPong = false;
+    memset(t->pingPayload, 0, sizeof(t->pingPayload));
     t->state = state;
 }
 
@@ -49,6 +51,28 @@ static void ended(void *user)
     t->state = S2_TRANSPORT_DRAINING;
 }
 
+static void pong(void *user, const uint8_t *payload, size_t length)
+{
+    S2_TRANSPORT *t = user;
+    if (t->awaitingPong && length == sizeof(t->pingPayload) &&
+        memcmp(payload, t->pingPayload, length) == 0) {
+        t->awaitingPong = false;
+        t->pongsMatched++;
+        t->heartbeatAt = t->heartbeatNow;
+        memset(t->pingPayload, 0, sizeof(t->pingPayload));
+    }
+}
+
+bool S2_TRANSPORT_SetHeartbeat(S2_TRANSPORT *t, uint32_t intervalMs, uint32_t timeoutMs)
+{
+    if (t == NULL || !t->initialized || t->backendOwned ||
+        intervalMs > INT32_MAX || timeoutMs > INT32_MAX ||
+        ((intervalMs == 0) != (timeoutMs == 0))) return false;
+    t->heartbeatInterval = intervalMs;
+    t->heartbeatTimeout = timeoutMs;
+    return true;
+}
+
 bool S2_TRANSPORT_Initialize(S2_TRANSPORT *t, const S2_TRANSPORT_PLATFORM *platform)
 {
     S2_TRANSPORT_PLATFORM copy;
@@ -58,6 +82,8 @@ bool S2_TRANSPORT_Initialize(S2_TRANSPORT *t, const S2_TRANSPORT_PLATFORM *platf
     copy = *platform;
     memset(t, 0, sizeof(*t));
     t->platform = copy;
+    t->heartbeatInterval = S2_TRANSPORT_PING_INTERVAL_MS;
+    t->heartbeatTimeout = S2_TRANSPORT_PONG_TIMEOUT_MS;
     t->initialized = true;
     return true;
 }
@@ -71,11 +97,13 @@ bool S2_TRANSPORT_Start(S2_TRANSPORT *t, const char *authority,
     t->drainTimerActive = t->writeTimerActive = false;
     t->headerLength = t->queueOffset = t->queueLength = 0;
     t->phaseStarted = nowMs;
+    t->pingQueued = t->awaitingPong = t->heartbeatTimedOut = false;
+    t->pingsSent = t->pongsMatched = 0;
     if (!t->platform.verified(t->platform.user)) {
         releaseBackend(t, S2_TRANSPORT_FAILED);
         return false;
     }
-    callbacks = (S2_WS_PLATFORM){t, randomBytes, sha1, enqueue, text, ended};
+    callbacks = (S2_WS_PLATFORM){t, randomBytes, sha1, enqueue, text, ended, pong};
     if (S2_WS_Initialize(&t->websocket, &callbacks) != S2_WS_OK ||
         S2_WS_BuildUpgrade(&t->websocket, authority, path, commToken,
             (char *)t->queue, sizeof(t->queue)) != S2_WS_OK) {
@@ -105,6 +133,14 @@ static bool writePending(S2_TRANSPORT *t, uint32_t nowMs)
     written = t->platform.write(t->platform.user, t->queue + t->queueOffset, remaining);
     if (written < 0 || (size_t)written > remaining) return false;
     if (written > 0) t->writeProgress = nowMs;
+    if (t->pingQueued && written > 0) {
+        if ((size_t)written >= t->pingBytesRemaining) {
+            t->pingQueued = false;
+            t->awaitingPong = true;
+            t->heartbeatAt = nowMs;
+            t->pingsSent++;
+        } else t->pingBytesRemaining -= (size_t)written;
+    }
     /* Erase consumed request bytes as soon as the backend has copied them. */
     memset(t->queue + t->queueOffset, 0, (size_t)written);
     t->queueOffset += (size_t)written;
@@ -117,6 +153,7 @@ void S2_TRANSPORT_Tasks(S2_TRANSPORT *t, bool networkReady, uint32_t nowMs)
     int received;
     size_t i = 0;
     if (t == NULL || !t->initialized || !t->backendOwned) return;
+    t->heartbeatNow = nowMs;
     if (!networkReady) { S2_TRANSPORT_Stop(t); return; }
     if (!t->platform.verified(t->platform.user)) goto failed;
     if (t->state == S2_TRANSPORT_DRAINING && !t->drainTimerActive) {
@@ -148,6 +185,7 @@ void S2_TRANSPORT_Tasks(S2_TRANSPORT *t, bool networkReady, uint32_t nowMs)
                 if (t->queueLength != 0 || S2_WS_AcceptUpgrade(&t->websocket, t->headers, n) != S2_WS_OK)
                     goto failed;
                 t->state = S2_TRANSPORT_OPEN;
+                t->heartbeatAt = nowMs;
                 break;
             }
         }
@@ -158,6 +196,24 @@ void S2_TRANSPORT_Tasks(S2_TRANSPORT *t, bool networkReady, uint32_t nowMs)
         if (t->state == S2_TRANSPORT_DRAINING) {
             t->phaseStarted = nowMs;
             t->drainTimerActive = true;
+        }
+    }
+    /* Read first: a buffered matching Pong wins over the timeout boundary. */
+    if (t->state == S2_TRANSPORT_OPEN && t->heartbeatInterval != 0) {
+        if ((t->awaitingPong && (uint32_t)(nowMs - t->heartbeatAt) >= t->heartbeatTimeout) ||
+            (t->pingQueued && (uint32_t)(nowMs - t->pingQueuedAt) >= S2_TRANSPORT_WRITE_TIMEOUT_MS)) {
+            t->heartbeatTimedOut = true;
+            goto failed;
+        }
+        if (!t->awaitingPong && !t->pingQueued &&
+            (uint32_t)(nowMs - t->heartbeatAt) >= t->heartbeatInterval &&
+            sizeof(t->queue) - (t->queueLength - t->queueOffset) >= sizeof(t->pingPayload) + 6u) {
+            if (!randomBytes(t, t->pingPayload, sizeof(t->pingPayload)) ||
+                S2_WS_PingPayload(&t->websocket, t->pingPayload, sizeof(t->pingPayload)) != S2_WS_OK)
+                goto failed;
+            t->pingQueued = true;
+            t->pingQueuedAt = nowMs;
+            t->pingBytesRemaining = t->queueLength - t->queueOffset;
         }
     }
     return;

@@ -1394,9 +1394,13 @@ static TCPIP_DNS_RESULT _DNS_Send_Query(TCPIP_DNS_DCPT* pDnsDcpt, TCPIP_DNS_HASH
             break; 
         }
 
-        // set up the socket, if needed
+        /* TULIP DNS FIX: dnsSocket is shared by ALL hostname entries. The
+         * entry's unchanged currNet/server index does not describe its current
+         * socket binding (another query or DHCP may have changed it). Restore
+         * the selected local/remote addresses before EVERY query. Keep
+         * sktUpdate above only for the existing ARP cleanup/debug behaviour. */
         res = TCPIP_DNS_RES_OK;
-        while(sktUpdate)
+        while(true)
         { 
 #if defined(TCPIP_STACK_USE_IPV4)
             if(pDnsDcpt->ipAddressType == IP_ADDRESS_TYPE_IPV4)
@@ -1408,7 +1412,11 @@ static TCPIP_DNS_RESULT _DNS_Send_Query(TCPIP_DNS_DCPT* pDnsDcpt, TCPIP_DNS_HASH
                     break; 
                 }
                 dnsServerAdd4 = pDnsHE->currNet->dnsServer + pDnsHE->currServerIx;
-                (void)TCPIP_UDP_DestinationIPAddressSet(dnsSocket, IP_ADDRESS_TYPE_IPV4, (IP_MULTI_ADDRESS*)(dnsServerAdd4)); 
+                if(!TCPIP_UDP_DestinationIPAddressSet(dnsSocket, IP_ADDRESS_TYPE_IPV4, (IP_MULTI_ADDRESS*)(dnsServerAdd4)))
+                {
+                    res = TCPIP_DNS_RES_SOCKET_ERROR;
+                    evType = TCPIP_DNS_EVENT_SOCKET_ERROR;
+                }
                 break;
             }
 #endif  // defined(TCPIP_STACK_USE_IPV4)
@@ -1430,7 +1438,11 @@ static TCPIP_DNS_RESULT _DNS_Send_Query(TCPIP_DNS_DCPT* pDnsDcpt, TCPIP_DNS_HASH
                     break; 
                 }
                 dnsServerAdd6 = pDnsHE->currNet->netIPv6Dns + pDnsHE->currServerIx;
-                (void)TCPIP_UDP_DestinationIPAddressSet(dnsSocket, pDnsDcpt->ipAddressType, (IP_MULTI_ADDRESS*)(dnsServerAdd6));
+                if(!TCPIP_UDP_DestinationIPAddressSet(dnsSocket, pDnsDcpt->ipAddressType, (IP_MULTI_ADDRESS*)(dnsServerAdd6)))
+                {
+                    res = TCPIP_DNS_RES_SOCKET_ERROR;
+                    evType = TCPIP_DNS_EVENT_SOCKET_ERROR;
+                }
                 break;
             }
 #endif  // defined(TCPIP_STACK_USE_IPV6)
@@ -1446,7 +1458,12 @@ static TCPIP_DNS_RESULT _DNS_Send_Query(TCPIP_DNS_DCPT* pDnsDcpt, TCPIP_DNS_HASH
             break;
         }
 
-        (void)TCPIP_UDP_DestinationPortSet(dnsSocket, TCPIP_DNS_SERVER_PORT);
+        if(!TCPIP_UDP_DestinationPortSet(dnsSocket, TCPIP_DNS_SERVER_PORT))
+        {
+            res = TCPIP_DNS_RES_SOCKET_ERROR;
+            evType = TCPIP_DNS_EVENT_SOCKET_ERROR;
+            break;
+        }
 
         startPtr = wrPtr;
         // Put DNS query here

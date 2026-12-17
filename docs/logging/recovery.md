@@ -156,3 +156,227 @@ A full Clean and Build in MPLAB is still required for the chosen device configur
    a suitable bench setting; do not trigger resets or unsafe heat-pump commands.
 6. Leave both services running and monitor errors, backend data and heap behavior.
    These runtime/production-service checks have not been performed by the agent.
+
+
+## Overnight DNS failures (state 6)
+
+State 6 is WAIT_ON_DNS, before TCP/TLS setup. Logging now distinguishes pending
+DNS from terminal errors and reports the actual Harmony result. Pending lookup
+still has a ten-second application deadline. Terminal failures immediately close
+the attempt, release the lock and use the existing retry backoff.
+
+On retry, remove only HOST with TCPIP_DNS_RemoveEntry and then call Resolve.
+The bundled dns.c forced-query path clears COMPLETE but retains ENTRY_TIMEOUT
+for an existing entry. Its timeout scheduler skips retransmission while that flag
+is set. Recreating this single entry clears the stale timeout state and restarts
+the query retry budget while keeping other hostnames and the shared stack running.
+No vendor source, DNS server configuration, buffers or S2 settings were changed.
+
+A state-6 screenshot cannot identify the original DNS outage. New result logs
+separate pending/no-reply from missing entry, DNS timeout, unavailable service,
+cache exhaustion and UDP socket errors. Re-run the overnight test and retain the
+first failure as well as subsequent retries. A network capture can distinguish
+missing queries/replies from replies rejected by the embedded resolver.
+
+
+## Shared DNS socket destination correction
+
+The 13 November follow-up run still reached repeated result=-5 (DNS server timeout),
+after an initial failure during connection setup. The application-level cache
+refresh was therefore insufficient to resolve the observed hardware issue.
+
+A separate, reproducible defect exists in the bundled Harmony `_DNS_Send_Query`:
+one UDP socket is shared by all cached hostnames, but `sktUpdate` compares only
+that hostname entry's old/new interface and DNS server index. An unchanged entry
+can therefore skip socket setup even when another query used a different server,
+a reused hash entry retains old selection fields, or DHCP changed DNS/local IP
+without changing the interface pointer/index.
+
+The local patch in `src/config/default/library/tcpip/src/dns.c` reapplies local
+binding and the selected DNS address for every outgoing query. It also checks
+remote-address and destination-port setup failures before flushing. The existing
+ARP cleanup condition is retained. No public DNS server, static logging-server IP,
+shared stack reset or additional heap allocation is introduced.
+
+`tests/dns_query/run_tests.py` extracts the actual query sender unchanged and
+executes it against controlled UDP/network IO. The original sender fails the
+stale-destination assertion; the patched sender passes reused-entry, alternating
+server, changed DHCP DNS/local IP and setup-error scenarios. This is a sender
+regression test, not an emulation of the entire DNS parser, network or DHCP client.
+Host logging/network/S2 session regressions and XC32/full firmware link passed.
+
+This confirms a software defect, not the cause of the captured field failure.
+Hardware reproduction and an overnight run are still needed. If DNS timeouts
+persist, capture DNS/ARP/DHCP traffic at the board's network segment and compare
+query destination, configured resolver, replies and transaction IDs. Record whether
+Ethernet reconnect or controller reset restores operation.
+
+**Harmony regeneration:** this fix modifies bundled generated/vendor source.
+After regeneration or a Harmony library upgrade, review/reapply the patch unless
+the replacement version fixes the shared-socket issue. Run the DNS regression
+again. The new test directory stays outside the MPLAB firmware project and needs
+no Add Existing File entry. Clean and Build before hardware verification.
+
+
+## Recurring multi-hour outage: diagnostic build (16 November)
+
+Later hardware feedback still reports alternating working and multi-hour failing
+periods. The retained console contains only the capped retry message, so the
+failure phase of that run cannot be identified. The DNS fixes are not considered
+hardware-verified solutions to this recurring issue.
+
+Every failed attempt now prints network IP/gateway/DNS addresses, interface-ready
+state, DNS service/time/pending/cache usage and TCP/IP heap free/largest block.
+The retry line itself includes state, DNS result and uptime, plus an uncapped
+(saturating uint32) consecutive failure count. The existing failure 1..5 remains
+the backoff level, not a permanent blocked state. dns=999 means the attempt did
+not fail in WAIT_ON_DNS; it is a diagnostic sentinel, not a Harmony error code.
+The hardware deadline path also prints its state. These additions read state and
+print diagnostics; they do not reset networking or change retry timing.
+
+Clean and Build, flash, and preserve the three-line failure snapshots from both
+the beginning of an outage and its later recovery. If only a console tail remains,
+its repeated retry lines now identify the phase. Compare IP/DNS changes, cache
+counts and heap trends. To identify missing queries versus rejected/lost replies,
+a DNS/ARP/DHCP packet capture on the board's network segment is still required.
+No new firmware source files or EEPROM allocation were added. Host logging/DNS
+regressions and the XC32 full firmware link passed; long-run hardware validation
+and the root cause remain open.
+
+
+## Captured TLS stall and corrections (16 November)
+
+The detailed UART capture identifies state 9 (WAIT_FOR_SSL_CONNECT), TCP connection
+opened, hardware deadline after approximately 30 seconds, DNS pending=0 and
+heap-free around 42–44 KB after cleanup. dns=999 is the non-DNS-phase sentinel.
+This capture is not a DNS resolution failure and does not show obvious heap
+exhaustion. It does not reveal which handshake flight stopped progressing.
+
+The logging NET_PRES SNI was hardcoded to test.tulip-wise.com while the active
+logging HOST is admin.tulip-wise.com. NET_PRES_SNI_HOST_NAME now derives from HOST
+in credentials.h, keeping DNS, HTTP Host and TLS server-name selection consistent.
+This mismatch is confirmed in source; it is not proof of the multi-hour stall's
+cause. The separate S2 TLS configuration is unchanged.
+
+The actual NET_PRES read/write callbacks now bound each operation to readiness,
+preserve signed backend errors, translate zero-byte nonblocking results to WANT,
+and report closed TCP rather than wait indefinitely. SNI-setup failure now frees
+the newly allocated wolfSSL session. The application also checks TCP connectivity
+before reporting TLS negotiation busy.
+
+Failure diagnostics run before socket cleanup and include peer IPv4/port, TCP
+state, TX/RX pending bytes, negotiating/secure flags and configured SNI. Therefore
+heap snapshots now include live failed-connection allocations; compare like phases
+rather than directly comparing against the older post-cleanup heap readings.
+
+Tests in tests/logging_tls extract the actual callbacks and provider Open routine.
+They cover configured SNI, partial/zero/negative IO, connection loss and setup
+cleanup. Logging/socket/streaming and S2 TLS/session regressions passed, together
+with XC32 compilation and the full SAME54 link. No new firmware files or buffer,
+EEPROM, TLS-verification or timeout-policy changes were made.
+
+Clean and Build before the next board run. If state 9 persists, retain the new
+Logging connection snapshot and capture TCP/TLS packets or correlate server-side
+TLS logs for that peer/time. Distinguish no ServerHello, remote close/reset and
+incomplete client/server handshake flights before choosing further changes.
+The hardware multi-hour reliability issue remains unconfirmed as resolved.
+
+Harmony regeneration must preserve the local corrections in net_pres_enc_glue.c
+and the SNI binding in net_pres_enc_glue.h, or replace them with equivalent fixed
+generated code. Tests remain outside the MPLAB firmware project.
+
+
+## Established TCP with 129 bytes pending (17 November)
+
+The next hardware capture still shows TLS negotiation timing out. The peer is
+167.71.75.39:443, TCP_state=3 (ESTABLISHED), tx_pending=129, rx_pending=0,
+negotiating=1, secure=0 and SNI=admin.tulip-wise.com. DNS has no pending lookup.
+Thus the corrected SNI has not resolved the recurring hardware failure.
+
+In this Harmony version, txPending is total occupied TCP TX FIFO space, including
+unsent and sent/unacknowledged bytes. It cannot distinguish a failure to transmit
+from missing acknowledgements. rx_pending=0 describes the current queue, not the
+total number of bytes received over the handshake. No particular TLS handshake
+flight is identified solely from the number 129.
+
+A read-only diagnostic getter was added inside tcp.c with declarations in the new
+header library/tcpip/tcp_diagnostics.h. It preserves TCP_SOCKET_INFO ABI, uses no
+persistent allocation and changes no socket flags, timers or retry policy.
+Failure output now adds Logging TCP detail: unsent, unacked, remote_window,
+retries, enabled retry/automatic timers and their tick deadlines/frequency.
+
+Interpretation:
+- unsent=129, unacked=0: these bytes have not advanced to the TCP sent region;
+  inspect remote_window and transmission/timer progress.
+- unsent=0, unacked=129: bytes have advanced to sent/unacknowledged state;
+  inspect retries and the packet path. This does not prove NIC wire transmission
+  or arrival at the server; downstream queues, ARP and routing can still intervene.
+- remote_window=0: the peer-advertised receive window prevents normal data sending.
+
+Tests extract the actual getter and cover ring wrap, invalid sockets/buffers and
+unchanged socket state. Logging recovery/socket/TLS regressions and the XC32 full
+firmware link passed. The getter needs no new firmware source registration: tcp.c
+was already included; the new header can optionally be added to the MPLAB project
+view. Clean and Build, then retain both Logging connection and Logging TCP detail
+lines from the failure.
+
+Missing HTTP access/application logs are expected when TLS never completes and
+are not evidence that no TCP/TLS packets reached the server. Use a packet capture
+on the server or board network segment, or TLS handshake logs, to establish that.
+The root cause and a hardware-proven resolution remain open. Preserve this local
+read-only diagnostic addition when regenerating/upgrading Harmony until no longer
+needed or replaced by equivalent upstream diagnostics.
+
+
+## Controlled full-stack recovery escalation (17 November)
+
+Restores the stronger recovery capability found in V2.0.20/21, while keeping all
+shared-stack ownership in NETWORK_MANAGER and all teardown outside interrupts.
+
+Logging still closes and retries individual connections normally. It requests
+shared-stack recovery only after at least five consecutive online DNS/connection/
+TLS setup failures spanning at least 300000 ms from the first counted failure.
+A successfully negotiated TLS channel, a successful transaction, or a network-down
+callback clears that escalation streak. HTTP response/application failures after
+TLS succeeds do not count. The hardware timer still only sets a flag; its task-side
+handler now records a connection failure without treating it as physical cable loss.
+
+NETWORK_MANAGER_RequestRecovery queues a request; it never tears down synchronously.
+It accepts only a sampled READY stack with valid timing, no pending request and no
+restart within the preceding 900000 ms (15 minutes). Actual automatic recoveries
+also start this cooldown; existing automatic startup/error/address recovery is not
+blocked by the client-request cooldown. Link/address/readiness changes cancel an
+unserved request, avoiding a delayed restart after the underlying situation changes.
+
+At the next ready manager poll, all registered clients are notified to close their
+sockets before TCPIP_STACK_Deinitialize. Logging, S2 channel and S2 session owner
+already register these callbacks. The manager waits its existing 5000 ms retry
+interval, starts a new stack, and reacquires network readiness. Client state machines
+then reconnect. This is not a controller reset; pump control and bootloader execution
+are not changed. S2 communication is briefly interrupted, and fresh authentication
+is required. Time/DHCP availability may extend the reconnection interval.
+
+Logging's pending job/overview and ordinary backoff are retained. A blocked HTTP
+server can therefore continue returning errors without triggering reset storms.
+A genuinely unreachable connection can trigger another recovery only after both
+logging's failure window and the manager cooldown permit it.
+
+Configuration constants:
+- LOGGING_RECOVERY_FAILURES = 5 and LOGGING_RECOVERY_WINDOW_MS = 300000 in
+  src/app_logging_tasks.c.
+- NETWORK_MANAGER_RECOVERY_COOLDOWN_MS = 900000 in src/files/network_manager.h.
+No new EEPROM settings or firmware source files are required.
+
+Expected UART sequence during persistent setup failure:
+1. Logging recovery: requested shared TCP/IP restart after persistent connection/TLS failures
+2. Network recovery: restarting shared TCP/IP stack after persistent client failure
+3. Stack/network readiness returns; logging retries and S2 starts a fresh session.
+A restart is a recovery attempt, not proof that the original cause has been removed.
+
+Host tests cover both threshold conditions, millisecond wrap, hardware-ISR deferral,
+success resetting the streak, HTTP/cable failure exclusions, deferred teardown,
+logging/S2 cleanup before deinitialization, reinitialization, exact cooldown boundary
+and cancellation on link loss. Existing logging/socket/TLS and S2 app/session/TLS
+regressions passed. XC32 compilation and full SAME54 link passed. Hardware overnight
+verification remains pending: Clean and Build, flash, keep the PC CEM awake, retain
+all failure/restart messages, and confirm services return without a controller reset.

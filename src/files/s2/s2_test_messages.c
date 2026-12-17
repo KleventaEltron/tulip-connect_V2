@@ -142,10 +142,19 @@ static bool ack(S2_TEST_MESSAGES *c,const char *subject,const char *status) {
 }
 static bool details(S2_TEST_MESSAGES *c) {
     char *q=reserve(c);int n;if(!q||!uuid(c,c->detailsId))return false;
-    n=snprintf(q,S2_TEST_OUTPUT_MAX,"{\"message_type\":\"ResourceManagerDetails\",\"message_id\":\"%s\",\"resource_id\":\"%s\","
-        "\"name\":\"Tulip communication test - simulated resource\",\"roles\":[{\"role\":\"ENERGY_CONSUMER\",\"commodity\":\"ELECTRICITY\"}],"
-        "\"instruction_processing_delay\":0,\"available_control_types\":[\"NOT_CONTROLABLE\"],\"provides_forecast\":false,"
-        "\"provides_power_measurement_types\":[\"ELECTRIC.POWER.L1\"]}",c->detailsId,c->resource);
+    if(c->deviceIdentity) {
+        n=snprintf(q,S2_TEST_OUTPUT_MAX,"{\"message_type\":\"ResourceManagerDetails\",\"message_id\":\"%s\",\"resource_id\":\"%s\","
+            "\"name\":\"Tulip heat pump and buffer (master outdoor meter)\",\"manufacturer\":\"Tulip\",\"model\":\"Tulip Connect V2\","
+            "\"serial_number\":\"%s\",\"firmware_version\":\"%s\","
+            "\"roles\":[{\"role\":\"ENERGY_CONSUMER\",\"commodity\":\"ELECTRICITY\"}],"
+            "\"instruction_processing_delay\":0,\"available_control_types\":[\"NOT_CONTROLABLE\"],\"provides_forecast\":false,"
+            "\"provides_power_measurement_types\":[\"ELECTRIC.POWER.L1\"]}",c->detailsId,c->resource,c->serial,c->firmware);
+    } else {
+        n=snprintf(q,S2_TEST_OUTPUT_MAX,"{\"message_type\":\"ResourceManagerDetails\",\"message_id\":\"%s\",\"resource_id\":\"%s\","
+            "\"name\":\"Tulip communication test - simulated resource\",\"roles\":[{\"role\":\"ENERGY_CONSUMER\",\"commodity\":\"ELECTRICITY\"}],"
+            "\"instruction_processing_delay\":0,\"available_control_types\":[\"NOT_CONTROLABLE\"],\"provides_forecast\":false,"
+            "\"provides_power_measurement_types\":[\"ELECTRIC.POWER.L1\"]}",c->detailsId,c->resource);
+    }
     return n>0&&(size_t)n<S2_TEST_OUTPUT_MAX;
 }
 void S2_TEST_Reset(S2_TEST_MESSAGES *c) { if(c)erase(c,sizeof(*c)); }
@@ -156,6 +165,31 @@ bool S2_TEST_Start(S2_TEST_MESSAGES *c,const char *resource,bool (*random)(void 
     q=reserve(c);if(!q)return false;
     (void)snprintf(q,S2_TEST_OUTPUT_MAX,"{\"message_type\":\"Handshake\",\"message_id\":\"%s\",\"role\":\"RM\",\"supported_protocol_versions\":[\"%s\"]}",c->handshakeId,S2_TEST_VERSION);
     return true;
+}
+bool S2_TEST_StartDevice(S2_TEST_MESSAGES *c,const uint8_t eui[8],uint32_t version,
+    bool (*random)(void *,uint8_t *,size_t)) {
+    char resource[65];unsigned i;bool allZero=true,allFF=true;
+    if(!c || !eui || !random)return false;
+    for(i=0;i<8;i++) {if(eui[i]!=0)allZero=false;if(eui[i]!=255)allFF=false;}
+    if(allZero || allFF)return false;
+    (void)snprintf(resource,sizeof(resource),"tulip-connect-%02x%02x%02x%02x%02x%02x%02x%02x",
+        (unsigned)eui[0],(unsigned)eui[1],(unsigned)eui[2],(unsigned)eui[3],
+        (unsigned)eui[4],(unsigned)eui[5],(unsigned)eui[6],(unsigned)eui[7]);
+    if(!S2_TEST_Start(c,resource,random))return false;
+    (void)snprintf(c->serial,sizeof(c->serial),"%02X:%02X:%02X:%02X:%02X:%02X:%02X:%02X",
+        (unsigned)eui[0],(unsigned)eui[1],(unsigned)eui[2],(unsigned)eui[3],
+        (unsigned)eui[4],(unsigned)eui[5],(unsigned)eui[6],(unsigned)eui[7]);
+    (void)snprintf(c->firmware,sizeof(c->firmware),"%lu.%lu.%lu",
+        (unsigned long)(version/1000000u),(unsigned long)((version/1000u)%1000u),
+        (unsigned long)(version%1000u));
+    c->deviceIdentity=true;
+    return true;
+}
+bool S2_TEST_StartConnectDevice(S2_TEST_MESSAGES *c,const uint8_t eui[8],uint32_t version,bool (*random)(void *,uint8_t *,size_t)) {
+    if(!S2_TEST_StartDevice(c,eui,version,random))return false;
+    erase(c->queue,sizeof(c->queue));c->head=c->count=0;
+    c->connectMode=c->negotiated=c->handshakeAck=true;
+    return details(c);
 }
 bool S2_TEST_Receive(void *user,const char *text,size_t length) {
     S2_TEST_MESSAGES *c=user;cJSON *j;const char *type,*message,*value;bool ok=false;
@@ -178,6 +212,7 @@ bool S2_TEST_Receive(void *user,const char *text,size_t length) {
         ok=true;goto done; /* Never acknowledge an acknowledgement. */
     }
     if(!id(message))goto done;
+    if(c->connectMode&&(!strcmp(type,"Handshake")||!strcmp(type,"HandshakeResponse"))){ok=ack(c,message,"INVALID_MESSAGE");goto done;}
     if(!strcmp(type,"Handshake")) {
         const cJSON *versions=cJSON_GetObjectItemCaseSensitive(j,"supported_protocol_versions"),*v;
         bool version=false;
@@ -214,14 +249,20 @@ void S2_TEST_Sent(S2_TEST_MESSAGES *c) {
 }
 
 bool S2_TEST_Measurement(S2_TEST_MESSAGES *c,const char *utc) {
-    char *q;size_t i;
-    if(!c||!c->active||c->failed||!c->negotiated||!utc||strlen(utc)!=20||c->measurementId[0])return false;
+    return c && !c->measurementId[0] && S2_TEST_PowerMeasurement(c,utc,0);
+}
+bool S2_TEST_PowerMeasurement(S2_TEST_MESSAGES *c,const char *utc,uint32_t deciwatts) {
+    char *q,messageId[37];size_t i;int n;
+    if(!c||!c->active||c->failed||!c->negotiated||!utc||strlen(utc)!=20||
+       (c->measurementId[0]&&!c->measurementAck)||c->count>=S2_TEST_QUEUE_DEPTH)return false;
     for(i=0;i<20;i++) {
         char expected=i==4||i==7?'-':i==10?'T':i==13||i==16?':':i==19?'Z':0;
         if(expected?utc[i]!=expected:(utc[i]<'0'||utc[i]>'9'))return false;
     }
-    if(!uuid(c,c->measurementId))return false;
+    if(!uuid(c,messageId))return false;
     q=reserve(c);if(!q)return false;
-    (void)snprintf(q,S2_TEST_OUTPUT_MAX,"{\"message_type\":\"PowerMeasurement\",\"message_id\":\"%s\",\"measurement_timestamp\":\"%s\",\"values\":[{\"commodity_quantity\":\"ELECTRIC.POWER.L1\",\"value\":0}]}",c->measurementId,utc);
-    return true;
+    n=snprintf(q,S2_TEST_OUTPUT_MAX,"{\"message_type\":\"PowerMeasurement\",\"message_id\":\"%s\",\"measurement_timestamp\":\"%s\",\"values\":[{\"commodity_quantity\":\"ELECTRIC.POWER.L1\",\"value\":%lu.%lu}]}",messageId,utc,
+        (unsigned long)(deciwatts/10u),(unsigned long)(deciwatts%10u));
+    if(n<=0||(size_t)n>=S2_TEST_OUTPUT_MAX) {c->failed=true;return false;}
+    strcpy(c->measurementId,messageId);c->measurementAck=false;return true;
 }

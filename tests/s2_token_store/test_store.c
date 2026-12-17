@@ -54,6 +54,19 @@ int main(void) {
         if(cut<563||cut==567) assert(S2_TOKEN_STORE_Load(&s,&out)==S2_TOKEN_STORE_INVALID);
     }
     m=baseline; init(&s,&m,1); b.count=3; assert(!S2_TOKEN_STORE_Persist(&s,&b)); b.count=1; memset(b.token[0],'x',sizeof(b.token[0])); assert(!S2_TOKEN_STORE_Persist(&s,&b));
+    /* Explicit new-CEM provisioning never returns old-CEM credentials. */
+    {MEDIA oldMedia;S2_TOKEN_STORE oldScope,newScope;S2_SESSION_TOKENS prior={0},fresh;
+     const char *bootstrap="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+     memset(&m,0,sizeof(m));memset(m.bytes,255,sizeof(m.bytes));m.budget=-1;
+     prior.count=1;strcpy(prior.token[0],"old-cem-only");init(&oldScope,&m,1);assert(S2_TOKEN_STORE_Persist(&oldScope,&prior));oldMedia=m;
+     for(cut=0;cut<=570;cut++){
+      m=oldMedia;m.budget=cut;init(&newScope,&m,2);(void)S2_TOKEN_STORE_Provision(&newScope,bootstrap);m.budget=-1;
+      S2_TOKEN_STORE_RESULT result=S2_TOKEN_STORE_Load(&newScope,&fresh);
+      assert(result==S2_TOKEN_STORE_INVALID||(result==S2_TOKEN_STORE_OK&&fresh.count==1&&!strcmp(fresh.token[0],bootstrap)));
+      init(&oldScope,&m,1);assert(S2_TOKEN_STORE_Load(&oldScope,&fresh)==S2_TOKEN_STORE_OK&&!strcmp(fresh.token[0],"old-cem-only"));
+     }
+    }
+    init(&s,&m,1);
     S2_TOKEN_STORE_Clear(&s); assert(S2_TOKEN_STORE_Load(&s,&out)==S2_TOKEN_STORE_INVALID);
     puts("Token journal: 1142 byte-cut/restart cases, slot reuse, sync failures, pairing binding and I/O validation passed."); return 0;
 }

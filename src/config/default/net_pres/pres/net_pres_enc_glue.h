@@ -56,7 +56,9 @@ int32_t NET_PRES_EncProviderReadReady0(void * providerData);
 int32_t NET_PRES_EncProviderPeek0(void * providerData, uint8_t * buffer, uint16_t size);
 int32_t NET_PRES_EncProviderOutputSize0(void * providerData, int32_t inSize);
 int32_t NET_PRES_EncProviderMaxOutputSize0(void * providerData);
-#define NET_PRES_SNI_HOST_NAME		"test.tulip-wise.com"
+/* Keep the TLS virtual-host name identical to logging DNS and HTTP Host. */
+#include "files/credentials.h"
+#define NET_PRES_SNI_HOST_NAME HOST
 #ifdef __CPLUSPLUS
 }
 #endif

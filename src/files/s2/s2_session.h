@@ -32,7 +32,7 @@ typedef struct {
 } S2_SESSION_DETAILS;
 typedef struct {
     const char *method;
-    char url[640], bearer[S2_SESSION_TOKEN_SIZE], body[512];
+    char url[640], bearer[S2_SESSION_TOKEN_SIZE], body[1024];
 } S2_SESSION_REQUEST;
 typedef struct {
     S2_SESSION_STATE state;

@@ -22,6 +22,8 @@ typedef enum { S2_TLS_ERROR_NONE = 0, S2_TLS_ERROR_ARGUMENT, S2_TLS_ERROR_NETWOR
 
 typedef struct {
     bool initialized, libraryOwned, shutdownComplete, readNeedsWrite;
+    bool provisional,captureOnly;
+    uint8_t rootFingerprint[32],leafFingerprint[32];
     int socket;
     void *context, *session;
     S2_TLS_STATE state;
@@ -46,6 +48,13 @@ bool S2_TLS_Initialize(S2_TLS *tls, void *consumer,
  * Active connections reject Start without altering their resources. */
 bool S2_TLS_Start(S2_TLS *tls, uint32_t ipv4, uint16_t port, const char *hostname,
     const uint8_t *caDer, size_t caLength, uint32_t nowMs);
+/* LAN: capture certificates without application data, then retry with the
+ * provisional root and full chain/name/time verification. No trust is pinned
+ * until the standard HMAC proof authenticates this fingerprint. */
+bool S2_TLS_StartPairing(S2_TLS *,uint32_t,uint16_t,const char *,uint32_t);
+bool S2_TLS_StartPinned(S2_TLS *,uint32_t,uint16_t,const char *,const uint8_t root[32],uint32_t);
+bool S2_TLS_StartPublic(S2_TLS *,uint32_t,uint16_t,const char *,uint32_t);
+bool S2_TLS_AuthenticateRoot(S2_TLS *,const uint8_t root[32]);
 void S2_TLS_Tasks(S2_TLS *tls, uint32_t nowMs);
 bool S2_TLS_ClockReady(void);
 /* Bind an HTTP origin to the verified DNS name and actual TCP peer port. */

@@ -23,13 +23,14 @@ static void clearAttempt(void) {
     workspace->ipv4=0;
 }
 static void failure(APP_S2_SESSION_ERROR error,bool permanent) {
-    clearAttempt();status.error=error;status.consecutiveFailures++;
+    clearAttempt();status.error=error;
+    if(status.consecutiveFailures<UINT32_MAX)status.consecutiveFailures++;
     status.retryDelayMs=0;
-    if(permanent || status.consecutiveFailures>=APP_S2_SESSION_MAX_FAILURES) {
+    if(permanent) {
         status.state=APP_S2_SESSION_BLOCKED;return;
     }
-    status.retryDelayMs=5000u << (status.consecutiveFailures-1u);
-    if(status.retryDelayMs>60000u)status.retryDelayMs=60000u;
+    status.retryDelayMs=status.consecutiveFailures>=5u?APP_S2_SESSION_RETRY_MAX_MS:(5000u << (status.consecutiveFailures-1u));
+    if(status.retryDelayMs>APP_S2_SESSION_RETRY_MAX_MS)status.retryDelayMs=APP_S2_SESSION_RETRY_MAX_MS;
     workspace->retryAt=nowMilliseconds();status.state=APP_S2_SESSION_RETRY_WAIT;
 }
 static void networkDown(void) {
@@ -56,14 +57,14 @@ bool APP_S2_SESSION_Configure(APP_S2_SESSION_WORKSPACE *w,const APP_S2_SESSION_C
     char host[254];uint16_t port;
     if(!initialized || !registered || workspace!=NULL || w==NULL || c==NULL ||
        APP_S2_GetStatus().state!=APP_S2_DISABLED || !SYS_TIME_FrequencyGet() ||
-       c->caDer==NULL || c->caLength==0 || c->caLength>APP_S2_CA_MAX || c->text==NULL ||
+       c->trustMode>2 || (c->trustMode==1&&c->caLength<32) || c->caDer==NULL || c->caLength==0 || c->caLength>APP_S2_CA_MAX || c->text==NULL ||
        c->tokens==NULL || !c->tokens->io.read || !c->tokens->io.write || !c->tokens->io.sync ||
        !S2_SESSION_Configuration(c->apiBase,c->clientNodeId,c->serverNodeId,host,&port))return false;
     if(strlen(host)>=TCPIP_DNS_CLIENT_MAX_HOSTNAME_LEN)return false;
     memset(w,0,sizeof(*w));strcpy(w->apiBase,c->apiBase);
     strcpy(w->client,c->clientNodeId);strcpy(w->server,c->serverNodeId);
     strcpy(w->hostname,host);w->port=port;w->store=*c->tokens;w->configuredIpv4=c->ipv4Override;
-    w->caLength=c->caLength;
+    w->caLength=c->caLength;w->trustMode=c->trustMode;
     if(!S2_TLS_Initialize(&w->httpsTls,NULL,noText) ||
        !APP_S2_Attach(&w->channel,c->consumer,c->text)) {
         S2_TLS_Close(&w->httpsTls);erase(w,sizeof(*w));return false;
@@ -148,7 +149,7 @@ void APP_S2_SESSION_Tasks(void) {
             break;
         }
         case APP_S2_SESSION_HTTPS_CONNECT:
-            if(!S2_TLS_Start(&w->httpsTls,w->ipv4,w->port,w->hostname,w->channel.ca,w->caLength,now))goto tlsFailure;
+            if(!(w->trustMode==1?S2_TLS_StartPinned(&w->httpsTls,w->ipv4,w->port,w->hostname,w->channel.ca,now):w->trustMode==2?S2_TLS_StartPublic(&w->httpsTls,w->ipv4,w->port,w->hostname,now):S2_TLS_Start(&w->httpsTls,w->ipv4,w->port,w->hostname,w->channel.ca,w->caLength,now)))goto tlsFailure;
             status.state=APP_S2_SESSION_HTTPS_WAIT;break;
         case APP_S2_SESSION_HTTPS_WAIT:
             S2_TLS_Tasks(&w->httpsTls,now);
@@ -197,7 +198,8 @@ void APP_S2_SESSION_Tasks(void) {
             memset(&supplied,0,sizeof(supplied));supplied.ipv4=w->ipv4;
             supplied.port=w->details.port;supplied.hostname=w->details.hostname;
             supplied.path=w->details.path;supplied.commToken=w->details.commToken;
-            supplied.caDer=w->channel.ca;supplied.caLength=w->caLength;
+            supplied.leafFingerprint=w->httpsTls.leafFingerprint;
+            supplied.trustMode=w->trustMode;supplied.caDer=w->channel.ca;supplied.caLength=w->caLength;
             elapsed=(uint32_t)(nowMilliseconds()-exported);
             if(elapsed>=w->details.lifetimeMs || w->details.lifetimeMs-elapsed<=1u) {
                 failure(APP_S2_SESSION_ERROR_EXPIRED,false);break;
