@@ -24,7 +24,8 @@ To resume S2 development later, explicitly enable the flag and rebuild; no
 source files or saved pairing data need to be restored. Nothing is flashed or
 deployed as part of this configuration change.
 
-Validation: XC32 v4.60 default build and final relink pass. HEX checks verify
+Validation: XC32 relink and HEX/BIN generation passed for the restored 0x60000
+configuration. HEX checks verified
 the first application byte and vector table at 0x60000, reset handler inside the
 application region, valid SRAM stack pointer and no flash records below the
 bootloader boundary. ELF/HEX/BIN files are generated under
